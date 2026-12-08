@@ -58,13 +58,33 @@ public class ModClientConfig {
     public final CfgValue.Str consoleTabs;
     /** Link cards: 0 off, 1 text plus card, 2 card only. */
     public final CfgValue.Int linkPreviewMode;
+    /** Chat window size: 0 full screen, 1 half width side panel, 2 small floating window. */
+    public final CfgValue.Int chatLayoutMode;
+    /** Floating window position in thousandths of the window; ignored unless chatLayoutMode is 2. */
+    public final CfgValue.Int chatFloatX;
+    public final CfgValue.Int chatFloatY;
+    /** Floating window size in GUI pixels, so enlarging the game window leaves the size alone. */
+    public final CfgValue.Int chatFloatPxW;
+    public final CfgValue.Int chatFloatPxH;
+    /** Pre-pixel-era size, read once to convert the legacy key. */
+    public final CfgValue.Int chatFloatWidth;
+    public final CfgValue.Int chatFloatHeight;
+    /** Keeps the floating window on screen while playing, so it never has to be reopened. */
+    public final CfgValue.Bool chatFloatPinned;
+    /** Opacity of the pinned preview backdrop, 0 clear to 100 solid. */
+    public final CfgValue.Int chatFloatPinnedAlpha;
+    /** Custom chat background picture: on/off, the file name, and how much the theme dims it. */
+    public final CfgValue.Bool chatBackgroundEnabled;
+    public final CfgValue.Str chatBackgroundPath;
+    public final CfgValue.Int chatBackgroundDim;
+    /** Shows the addon centre button in the rail; the addons themselves work either way. */
+    public final CfgValue.Bool showAddonRailButton;
     public final CfgValue.Int linkPreviewCacheMb;
     public final CfgValue.Int linkPreviewTtlHours;
     public final CfgValue.Int linkPreviewMaxPerMessage;
     /** Chat images: dropped files or a pasted image URL. */
     public final CfgValue.Bool chatImagesEnabled;
     public final CfgValue.Int chatImageCacheMb;
-
     private ModClientConfig() {
         this.store = new ConfigStore("chatsphere-client.json");
 
@@ -122,6 +142,20 @@ public class ModClientConfig {
         consoleTabs = new CfgValue.Str(store, "consoleTabs", "[]");
 
         linkPreviewMode = new CfgValue.Int(store, "linkPreviewMode", 1);
+        chatLayoutMode = new CfgValue.Int(store, "chatLayoutMode", 0);
+        chatFloatX = new CfgValue.Int(store, "chatFloatX", 550);
+        chatFloatY = new CfgValue.Int(store, "chatFloatY", 150);
+        chatFloatPxW = new CfgValue.Int(store, "chatFloatPxW", 420);
+        chatFloatPxH = new CfgValue.Int(store, "chatFloatPxH", 380);
+        chatFloatWidth = new CfgValue.Int(store, "chatFloatWidth", 0);
+        chatFloatHeight = new CfgValue.Int(store, "chatFloatHeight", 0);
+        chatFloatPinned = new CfgValue.Bool(store, "chatFloatPinned", false);
+        chatFloatPinnedAlpha = new CfgValue.Int(store, "chatFloatPinnedAlpha", 30);
+        chatBackgroundEnabled = new CfgValue.Bool(store, "chatBackgroundEnabled", false);
+        chatBackgroundPath = new CfgValue.Str(store, "chatBackgroundPath", "");
+        chatBackgroundDim = new CfgValue.Int(store, "chatBackgroundDim", 45);
+        showAddonRailButton = new CfgValue.Bool(store, "showAddonRailButton", false);
+        migrateFloatGeometryUnits();
         linkPreviewCacheMb = new CfgValue.Int(store, "linkPreviewCacheMb", 32);
         linkPreviewTtlHours = new CfgValue.Int(store, "linkPreviewTtlHours", 168);
         linkPreviewMaxPerMessage = new CfgValue.Int(store, "linkPreviewMaxPerMessage", 2);
@@ -129,6 +163,23 @@ public class ModClientConfig {
         chatImagesEnabled = new CfgValue.Bool(store, "chatImagesEnabled", true);
         chatImageCacheMb = new CfgValue.Int(store, "chatImageCacheMb", 64);
 
+        store.save();
+    }
+
+    /** Copies the legacy thousandths size into the pixel keys, once per install. */
+    private void migrateFloatGeometryUnits() {
+        if (store.hasStoredKey("chatFloatPxSizeMigrated")) return;
+        if (!store.hasStoredKey("chatFloatWidth")) {
+            store.set("chatFloatPxSizeMigrated", true);
+            store.save();
+            return;
+        }
+        // Straight copy: scaling by the window would read a 420px size as 42 percent.
+        int w = chatFloatWidth.get();
+        int h = chatFloatHeight.get();
+        if (w > 0) chatFloatPxW.set(Math.max(200, w));
+        if (h > 0) chatFloatPxH.set(Math.max(160, h));
+        store.set("chatFloatPxSizeMigrated", true);
         store.save();
     }
 

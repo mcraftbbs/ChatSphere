@@ -60,6 +60,9 @@ public class ChatHudOverlay {
 
         if (mc.screen instanceof cn.sarskin.ChatSphere.client.screen.ModChatScreen) return;
 
+        // A pinned floating window stays on screen while playing, drawn over the HUD layers below
+        if (cn.sarskin.ChatSphere.client.screen.ModChatScreen.renderPinnedFloatWindow(guiGraphics)) return;
+
         int screenWidth = guiGraphics.guiWidth();
         int screenHeight = guiGraphics.guiHeight();
         int maxBubbleWidth = Math.min(220, Math.max(90, screenWidth * 2 / 5));

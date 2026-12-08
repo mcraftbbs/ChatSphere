@@ -20,10 +20,9 @@ import java.util.Locale;
  */
 public final class ChannelIcons {
     /**
-     * Plate behind the fallback initial. Deliberately one fixed neutral: the earlier version
-     * picked a colour per channel id, which turned the rail into a wall of tinted squares that
-     * fought the unread dot and the active highlight. A single mid grey stays put across themes
-     * and still separates from every row background, dark or light.
+     * Plate behind the fallback initial. One fixed neutral, because a per-channel tint fights the
+     * unread dot and the active highlight. A mid grey holds across themes and separates from every
+     * row background, dark or light.
      */
     private static final int FALLBACK_PLATE = 0xFF6E6E7A;
 

@@ -33,6 +33,8 @@ dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     mappings loom.officialMojangMappings()
     common(project(path: ':common', configuration: 'namedElements')) { transitive false }
+    // common is pulled without transitives, so the API module is named here as well
+    implementation project(path: ':api', configuration: 'namedElements')
     modImplementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
     modCompileOnly "com.terraformersmc:modmenu:7.2.2"
@@ -41,6 +43,10 @@ dependencies {
     compileOnly "de.maxhenkel.voicechat:voicechat-api:2.1.12"
     compileOnly "su.plo.voice.api:server:2.1.13"
 }
+
+// Compile the API sources in directly, so its classes end up inside this jar and the
+// player only installs one file. The published api artifact exists for addon compilation.
+sourceSets.main.java.srcDir(project(":api").sourceSets.main.java.srcDirs)
 
 def fabricModVersion = "${version}"
 

@@ -18,6 +18,11 @@ public class ChatSphereFabricClient implements ClientModInitializer {
         ClientChatInterception.init();
         FabricKeyMappings.init();
         FabricHud.init();
+        // Registered before discovery so the bundled addon is present even with no outside addons;
+        // discovery then adds anything that declared the entrypoint.
+        cn.sarskin.ChatSphere.client.addon.AddonLoader
+                .register(new cn.sarskin.ChatSphere.client.background.BackgroundAddon());
+        cn.sarskin.ChatSphere.client.addon.AddonLoader.loadAll();
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> ChatSphereClientEvents.onClientLogin());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ChatSphereClientEvents.onClientDisconnect());
         // START_CLIENT_TICK runs before vanilla consumes the chat key; END_CLIENT_TICK would be too late.

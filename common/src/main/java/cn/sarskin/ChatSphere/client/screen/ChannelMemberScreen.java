@@ -50,6 +50,8 @@ public class ChannelMemberScreen extends Screen {
     private long lastOnlineVersion = -1;
 
     private final List<MemberRow> memberRows = new ArrayList<>();
+    /** Addon provided participants, kept apart from players so grouping stays honest. */
+    private final List<MemberRow> participantRows = new ArrayList<>();
     private final List<Object> displayRows = new ArrayList<>();
     private final List<AbstractWidget> scrollWidgets = new ArrayList<>();
 
@@ -77,12 +79,19 @@ public class ChannelMemberScreen extends Screen {
         final String name;
         final Group group;
         final boolean isSelf;
+        /** Set for an addon provided participant, which has no uuid and no moderation actions. */
+        final cn.sarskin.ChatSphere.api.VirtualParticipant participant;
         AbstractWidget btnMute, btnKick, btnAdmin;
         MemberRow(String uuid, String name, Group group, boolean isSelf) {
+            this(uuid, name, group, isSelf, null);
+        }
+        MemberRow(String uuid, String name, Group group, boolean isSelf,
+                  cn.sarskin.ChatSphere.api.VirtualParticipant participant) {
             this.uuid = uuid;
             this.name = name;
             this.group = group;
             this.isSelf = isSelf;
+            this.participant = participant;
         }
     }
 
@@ -93,6 +102,11 @@ public class ChannelMemberScreen extends Screen {
         for (String uuid : config.members) {
             boolean isSelf = uuid.equals(localPlayerUuid);
             memberRows.add(new MemberRow(uuid, resolvePlayerName(uuid), groupOf(uuid), isSelf));
+        }
+        // Addon participants are members too, but they are not players, so they get their own group
+        participantRows.clear();
+        for (var p : cn.sarskin.ChatSphere.client.addon.VirtualParticipants.membersOf(channelId)) {
+            participantRows.add(new MemberRow("", p.displayName(), Group.MEMBER, false, p));
         }
     }
 
@@ -114,6 +128,12 @@ public class ChannelMemberScreen extends Screen {
             displayRows.add(new SectionHeader(Component.translatable(
                 "screen.chatsphere.channel_info.group_offline", offline.size())));
             displayRows.addAll(offline);
+        }
+        // Participants last, so they never look like an online player
+        if (!participantRows.isEmpty()) {
+            displayRows.add(new SectionHeader(Component.translatable(
+                "screen.chatsphere.channel_info.group_addons", participantRows.size())));
+            displayRows.addAll(participantRows);
         }
     }
 

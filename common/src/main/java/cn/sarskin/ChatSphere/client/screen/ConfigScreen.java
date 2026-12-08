@@ -145,6 +145,21 @@ public class ConfigScreen extends Screen {
             y -> mkIntBox(y, String.valueOf(ModClientConfig.CONFIG.chatImageCacheMb.get()), 8, 1024, 4,
                 v -> { ModClientConfig.CONFIG.chatImageCacheMb.set(v); scheduleConfigSave(); })));
 
+        List<Opt> window = new ArrayList<>();
+        window.add(new Opt("config.chatsphere.chat_layout", y -> mkLayoutButton(y)));
+        window.add(new Opt("config.chatsphere.chat_float_pinned", y -> mkBool(y, ModClientConfig.CONFIG.chatFloatPinned)));
+        window.add(new Opt("config.chatsphere.chat_float_pinned_alpha",
+            y -> mkIntBox(y, String.valueOf(ModClientConfig.CONFIG.chatFloatPinnedAlpha.get()), 0, 100, 3,
+                v -> { ModClientConfig.CONFIG.chatFloatPinnedAlpha.set(v); scheduleConfigSave(); })));
+        window.add(new Opt("config.chatsphere.background_enabled",
+            y -> mkBool(y, ModClientConfig.CONFIG.chatBackgroundEnabled)));
+        window.add(new Opt("config.chatsphere.background_pick", y -> mkBackgroundButton(y)));
+        window.add(new Opt("config.chatsphere.background_dim",
+            y -> mkIntBox(y, String.valueOf(ModClientConfig.CONFIG.chatBackgroundDim.get()), 0, 100, 3,
+                v -> { ModClientConfig.CONFIG.chatBackgroundDim.set(v); scheduleConfigSave(); })));
+        window.add(new Opt("config.chatsphere.addon_rail_button",
+            y -> mkBool(y, ModClientConfig.CONFIG.showAddonRailButton)));
+
         List<Opt> ui = new ArrayList<>();
         ui.add(new Opt("config.chatsphere.show_timestamp", y -> mkBool(y, ModClientConfig.CONFIG.showTimestamp)));
         ui.add(new Opt("config.chatsphere.show_sender_name", y -> mkBool(y, ModClientConfig.CONFIG.showSenderName)));
@@ -158,6 +173,7 @@ public class ConfigScreen extends Screen {
         // UI tab first; sound and bubble groups under it.
         List<Group> uiGroups = new ArrayList<>();
         uiGroups.add(new Group(null, ui));
+        uiGroups.add(new Group("config.chatsphere.window_group", window));
         uiGroups.add(new Group("config.chatsphere.notifications", notify));
         uiGroups.add(new Group("config.chatsphere.hud_group", hud));
         uiGroups.add(new Group("config.chatsphere.sound_settings", sound));
@@ -256,6 +272,38 @@ public class ConfigScreen extends Screen {
                 })
                 .bounds(inputX, y, btnW, 20).build(), null));
         cats.add(Cat.plain("config.chatsphere.custom_theme", custTheme));
+    }
+
+    /** Cycles the chat window size on click, the same way the other enumerated options behave. */
+    private AbstractWidget mkLayoutButton(int y) {
+        var cfg = ModClientConfig.CONFIG.chatLayoutMode;
+        return StyledButton.styledBuilder(layoutLabel(), btn -> {
+            cfg.set((cfg.get() + 1) % 3);
+            scheduleConfigSave();
+            btn.setMessage(layoutLabel());
+        }).bounds(inputX, y, btnW, 20).build();
+    }
+
+    private static Component layoutLabel() {
+        return Component.translatable("config.chatsphere.chat_layout_value."
+                + ModClientConfig.CONFIG.chatLayoutMode.get());
+    }
+
+    private AbstractWidget mkBackgroundButton(int y) {
+        return StyledButton.styledBuilder(backgroundLabel(), btn -> {
+            if (minecraft != null) minecraft.setScreen(new ChatBackgroundScreen(this));
+        }).bounds(inputX, y, btnW, 20)
+          .tooltip(Component.literal(
+                  cn.sarskin.ChatSphere.client.background.ChatBackgroundImage.directory().toString()))
+          .build();
+    }
+
+    private static Component backgroundLabel() {
+        String name = ModClientConfig.CONFIG.chatBackgroundPath.get();
+        if (name.isEmpty()) {
+            return Component.translatable("config.chatsphere.background_pick");
+        }
+        return Component.literal(name);
     }
 
     private AbstractWidget mkThemeToggle(int y) {
@@ -705,9 +753,14 @@ public class ConfigScreen extends Screen {
                 }
             }
             int y = CONTENT_Y - scrollOffset;
+            int contentBottom = height - 48;
             for (Group grp : cats.get(selectedCat).groups()) {
                 if (grp.key != null) {
-                    if (mouseY >= y && mouseY < y + GROUP_H && mouseX >= 10 && mouseX < width - 10) {
+                    // Only headers inside the scroll area are clickable: one scrolled down to the
+                    // footer would otherwise swallow clicks meant for Done.
+                    boolean inContent = mouseY >= Math.max(y, CONTENT_Y)
+                            && mouseY < Math.min(y + GROUP_H, contentBottom);
+                    if (inContent && mouseY < y + GROUP_H && mouseX >= 10 && mouseX < width - 10) {
                         grp.collapsed = !grp.collapsed;
                         scrollOffset = Math.min(scrollOffset, calcMaxScroll());
                         clearWidgets();

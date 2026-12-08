@@ -71,7 +71,17 @@ public class ModChatScreen extends Screen {
     private static final String VOICE_ROOM_PREFIX = "__voice__:";
     private static final int MAX_MESSAGE_LENGTH = 256;
     private int sidebarWidth() {
+        if (sidebarHidden()) return 0;
         return Math.min(Theme.sidebarWidth(), compactMode() ? 160 : 240);
+    }
+
+    /**
+     * A narrow panel cannot afford the channel tree, so it collapses to the rail alone. The
+     * threshold keeps at least a readable message column once the rail and avatar column are gone.
+     */
+    private boolean sidebarHidden() {
+        if (!panelMode()) return false;
+        return sidebarFolded;
     }
 
     /** Stream-only rail width; 0 in other styles. */
@@ -115,8 +125,12 @@ public class ModChatScreen extends Screen {
         return compactMode() ? 36 : ROW_AVATAR_COL;
     }
 
+    /**
+     * Compacts the furniture so a small surface stays usable. A floating window can be short or
+     * narrow, so both dimensions are considered instead of height alone.
+     */
     private boolean compactMode() {
-        return height < 400;
+        return height < 400 || (panelMode() && width < 420);
     }
 
     private int sidebarLeft() {
@@ -156,6 +170,8 @@ public class ModChatScreen extends Screen {
     private static final Pattern ITEM_REF_PATTERN = Pattern.compile("\\[\\d+\\]");
     private static final ResourceLocation CREATE_CHANNEL_ICON = new ResourceLocation(
             ModInfo.MODID, "textures/gui/create_channel.png");
+    private static final ResourceLocation ADDONS_ICON = new ResourceLocation(
+            ModInfo.MODID, "textures/gui/addons.png");
     private static final ResourceLocation BLOCK_ICON = new ResourceLocation(
             ModInfo.MODID, "textures/gui/block.png");
     private static final ResourceLocation ITEM_ICON = new ResourceLocation(
@@ -246,6 +262,28 @@ public class ModChatScreen extends Screen {
     /** Bubble rect of the row being painted, so a right click can target only that box. */
     private int lastBubbleX = -1;
     private int lastBubbleW = 0;
+    /** Top-left of the chat panel inside the window when not full screen. */
+    private int panelOriginX = 0;
+    private int panelOriginY = 0;
+    /** Floating window gesture state: 0 idle, 1 moving, 2 resizing from the corner. */
+    private int floatDragMode;
+    /** Edges grabbed by the active resize: 1 left, 2 right, 4 top, 8 bottom. */
+    private int floatDragEdges;
+    private int floatDragStartMouseX;
+    private int floatDragStartMouseY;
+    private int floatDragStartX;
+    private int floatDragStartY;
+    private int floatDragStartW;
+    private int floatDragStartH;
+    /** Corner grab size for the floating window resize handle. */
+    private static final int FLOAT_GRIP = 12;
+    /** Smallest floating window, matching the config clamps. */
+    /**
+     * Smallest floating window. Kept low enough that the screen drops into compactMode, which
+     * already shrinks the rail, avatar column and sidebar for tight spaces.
+     */
+    private static final int FLOAT_MIN_W = 200;
+    private static final int FLOAT_MIN_H = 160;
     private static final int IMAGE_MAX_W = 200;
     private static final int IMAGE_MAX_H = 200;
     private static final int IMAGE_MIN_H = 36;
@@ -259,6 +297,10 @@ public class ModChatScreen extends Screen {
     private static final int ROW_AVATAR_COL = 44;
     private static final int ROW_AVATAR_SIZE = 24;
     private static final int RAIL_W = 60;
+    /** Below this panel width the channel tree folds away and only the rail stays. */
+    private static final int RAIL_COLLAPSE_WIDTH = 520;
+    /** Strip below the toolbar holding the input row; keeps the box off the panel edge. */
+    private static final int INPUT_STRIP_H = 14;
     private static final int RAIL_ICON = 32;
     private static final int RAIL_GAP = 12;
     private static final int RAIL_SLOT = RAIL_ICON + RAIL_GAP;
@@ -278,9 +320,14 @@ public class ModChatScreen extends Screen {
     private static final int RK_EXPLORE = 3;
     private static final int RK_JOIN = 4;
     private static final int RK_CREATE = 5;
+    private static final int RK_ADDONS = 6;
     private final List<RailItem> railItems = new ArrayList<>();
     private String railSelectedGroup;
     private boolean sidebarPrivateMode;
+    /** Panel mode only: whether the channel tree is folded away behind the edge arrow. */
+    private boolean sidebarFolded;
+    /** Initial value for {@link #sidebarFolded}, decided from the panel width on first layout. */
+    private boolean sidebarFoldResolved;
     private record RailItem(int kind, String channelId) {}
     private record RowPaint(int height, boolean emojiOnly, int emojiX, int emojiY, int emojiW, int emojiH, boolean hovered) {}
     private record AvatarHit(int x, int y, int w, int h, String senderName, java.util.UUID senderUuid) {}
@@ -328,6 +375,8 @@ public class ModChatScreen extends Screen {
     @Override
     protected void init() {
         voicePlayerCache.clear();
+        // Sized before any widget is built from this.width, or the edit box lands off-panel
+        applyPanelLayout();
         CustomEmojiRegistry.ensureScanned();
         ChatHistoryManager history = ChatHistoryManager.getInstance();
         history.load();
@@ -344,9 +393,7 @@ public class ModChatScreen extends Screen {
                 currentConversation = cached;
                 if (COMMAND_CONVERSATION_ID.equals(cached)) {
                     cmdHistoryEntries.clear();
-                    cmdHistoryEntries.addAll(history.getCommandHistory(
-                            this.minecraft != null && this.minecraft.player != null
-                                    ? this.minecraft.player.getUUID() : java.util.UUID.randomUUID()));
+                    cmdHistoryEntries.addAll(localCommandHistory(history));
                     cmdHistoryPos = cmdHistoryEntries.size();
                 }
             }
@@ -366,7 +413,7 @@ public class ModChatScreen extends Screen {
             if (!COMMAND_CONVERSATION_ID.equals(currentConversation)) {
                 currentConversation = COMMAND_CONVERSATION_ID;
                 cmdHistoryEntries.clear();
-                cmdHistoryEntries.addAll(history.getCommandHistory(this.minecraft.player.getUUID()));
+                cmdHistoryEntries.addAll(localCommandHistory(history));
                 cmdHistoryPos = cmdHistoryEntries.size();
                 this.initial = this.initial.substring(1);
             }
@@ -378,7 +425,7 @@ public class ModChatScreen extends Screen {
 
         int inputX = chatLeft() + 2;
         int inputWidth = this.width - chatLeft() - 6;
-        int inputY = this.height - 12;
+        int inputY = this.height - INPUT_STRIP_H + 1;
         this.input = new EditBox(this.minecraft.font, inputX, inputY,
                 inputWidth, 12,
                 Component.translatable("chat.editBox"));
@@ -418,6 +465,253 @@ public class ModChatScreen extends Screen {
         ChatImageClient.setTokenSink(this::insertImageToken);
         ChatImageClient.setMessageSink(this::showImageMessage);
         ChatImageClient.setUrlSink(this::replaceImageUrl);
+    }
+
+    /** Re-derives the panel size, then repositions widgets that were built from it. */
+    private void applyPanelLayoutAndSyncWidgets() {
+        applyPanelLayout();
+        syncInputGeometry();
+    }
+
+    /** Keeps the edit box on the input strip as the panel size changes. */
+    private void syncInputGeometry() {
+        if (this.input == null) return;
+        this.input.setX(chatLeft() + 2);
+        this.input.setWidth(Math.max(20, this.width - chatLeft() - 6));
+        this.input.setY(this.height - INPUT_STRIP_H + 1);
+    }
+
+    /**
+     * Shrinks the screen's own width and height to the panel the layout mode asks for, and records
+     * where the panel sits. Everything inside already lays out from these two fields, so a smaller
+     * width plus a draw-time translate turns the whole screen into a side panel or a floating box.
+     */
+    private void applyPanelLayout() {
+        int mode = ModClientConfig.CONFIG.chatLayoutMode.get();
+        if (mode <= 0) {
+            panelOriginX = 0;
+            panelOriginY = 0;
+            return;
+        }
+        // A live gesture owns the geometry; recomputing here would undo the drag every frame
+        if (floatDragMode != 0) return;
+        net.minecraft.client.gui.screens.Screen cur = minecraft != null ? minecraft.screen : null;
+        // this.width holds the panel width, so the window size must come from the screen itself
+        int fullW = cur != null && cur != this ? cur.width
+                : (int) (minecraft != null ? minecraft.getWindow().getGuiScaledWidth() : this.width + panelOriginX);
+        int fullH = cur != null && cur != this ? cur.height
+                : (int) (minecraft != null ? minecraft.getWindow().getGuiScaledHeight() : this.height + panelOriginY);
+        if (fullW <= 0 || fullH <= 0) return;
+        if (mode == 1) {
+            // Half: a full-height strip down the left edge, like a docked sidebar
+            int w = Math.min(Math.max(320, fullW * 42 / 100), fullW);
+            panelOriginX = 0;
+            panelOriginY = 0;
+            this.width = w;
+            this.height = fullH;
+        } else {
+            applyFloatGeometry(fullW, fullH);
+        }
+        // Narrow panels start folded; the user can still open the tree with the edge arrow
+        if (!sidebarFoldResolved) {
+            sidebarFoldResolved = true;
+            sidebarFolded = this.width < RAIL_COLLAPSE_WIDTH;
+        }
+    }
+
+    /**
+     * Resolves the floating rect. Exact pixels win so a resize survives a restart without drifting;
+     * the percentages are only a starting point for a fresh install.
+     */
+    /**
+     * The floating rect as {x, y, w, h}. Both the open screen and the HUD preview read it, so the
+     * preview can never show a different box from the one the screen takes over.
+     */
+    private static int[] floatRect(int fullW, int fullH) {
+        int w = clampInt(ModClientConfig.CONFIG.chatFloatPxW.get(), FLOAT_MIN_W, Math.max(FLOAT_MIN_W, fullW));
+        int h = clampInt(ModClientConfig.CONFIG.chatFloatPxH.get(), FLOAT_MIN_H, Math.max(FLOAT_MIN_H, fullH));
+        int wantX = fullW * clampInt(ModClientConfig.CONFIG.chatFloatX.get(), 0, 1000) / 1000;
+        int wantY = fullH * clampInt(ModClientConfig.CONFIG.chatFloatY.get(), 0, 1000) / 1000;
+        int x = Math.max(0, Math.min(fullW - w, wantX));
+        int y = Math.max(0, Math.min(fullH - h, wantY));
+        return new int[]{x, y, w, h};
+    }
+
+    private void applyFloatGeometry(int fullW, int fullH) {
+        int[] r = floatRect(fullW, fullH);
+        panelOriginX = r[0];
+        panelOriginY = r[1];
+        this.width = r[2];
+        this.height = r[3];
+    }
+
+    /** True when the chat occupies a sub-rectangle of the window rather than the whole screen. */
+    private boolean panelMode() {
+        return ModClientConfig.CONFIG.chatLayoutMode.get() > 0;
+    }
+
+    /** Where the fold arrow sits: on the sidebar's outer edge, or on the rail when folded. */
+    private int sidebarToggleX() {
+        return sidebarHidden() ? railW() : railW() + sidebarWidth();
+    }
+
+    private int[] sidebarToggleRect() {
+        // A tall thin tab centred vertically, matching the notch used elsewhere in this UI
+        int tabW = 8;
+        int tabH = 40;
+        int x = sidebarToggleX() - tabW / 2;
+        int y = (this.height - tabH) / 2;
+        return new int[]{x, y, tabW, tabH};
+    }
+
+    /** Edge tab that folds the channel tree away, leaving the message column full width. */
+    private void drawSidebarToggle(GuiGraphics g, int mouseX, int mouseY) {
+        if (!panelMode()) return;
+        int[] r = sidebarToggleRect();
+        int x = r[0], y = r[1], w = r[2], h = r[3];
+        boolean hover = mouseX >= x - 2 && mouseX <= x + w + 2 && mouseY >= y && mouseY <= y + h;
+        // Same surface as the rail, so the tab reads as part of it rather than a sticker
+        Ui.fillRoundedRect(g, x, y, w, h, 4, hover ? Theme.menuHover() : Theme.railBg());
+        String arrow = sidebarHidden() ? "\u203A" : "\u2039";
+        g.drawString(font, arrow, x + (w - font.width(arrow)) / 2, y + h / 2 - 4,
+                hover ? Theme.text() : Theme.textFaint(), false);
+    }
+
+    /**
+     * True when the click landed on the fold tab and was handled. Checked before the sidebar so a
+     * click on the tab never also selects whatever row sits under it.
+     */
+    private boolean mouseClickedSidebarToggle(double mouseX, double mouseY) {
+        if (!panelMode()) return false;
+        int[] r = sidebarToggleRect();
+        if (mouseX < r[0] - 2 || mouseX > r[0] + r[2] + 2) return false;
+        if (mouseY < r[1] || mouseY > r[1] + r[3]) return false;
+        sidebarFolded = !sidebarFolded;
+        return true;
+    }
+
+    /** Floating mode only: the window can be dragged by its header and resized from the corner. */
+    private boolean floatWindowMode() {
+        return ModClientConfig.CONFIG.chatLayoutMode.get() == 2;
+    }
+
+    /** Panel-local corner rect used as the resize handle. */
+    private int[] floatGripRect() {
+        return new int[]{this.width - FLOAT_GRIP, this.height - FLOAT_GRIP, FLOAT_GRIP, FLOAT_GRIP};
+    }
+
+    /**
+     * Which edges the press is grabbing, as a bitmask: 1 left, 2 right, 4 top, 8 bottom. A corner
+     * grabs two edges, which is what makes the window feel like a desktop one.
+     */
+    private int floatResizeEdges(int localX, int localY) {
+        int edges = 0;
+        if (localX <= FLOAT_GRIP) edges |= 1;
+        if (localX >= this.width - FLOAT_GRIP) edges |= 2;
+        if (localY <= FLOAT_GRIP) edges |= 4;
+        if (localY >= this.height - FLOAT_GRIP) edges |= 8;
+        return edges;
+    }
+
+    /**
+     * Starts a move or resize gesture. Header drags move the window, the bottom-right corner
+     * resizes it; the numbers are captured up front so the drag stays relative to its origin.
+     */
+    private boolean mousePressedFloatWindow(double localX, double localY) {
+        if (!floatWindowMode()) return false;
+        int edges = floatResizeEdges((int) localX, (int) localY);
+        // The title bar moves the window, but its corners belong to the resize handles, so a
+        // window can still be widened by grabbing the top edge near either side
+        boolean inTitle = localY < 14 && localX > FLOAT_GRIP && localX < this.width - FLOAT_GRIP;
+        if (edges == 0 && !inTitle) return false;
+        floatDragMode = (edges != 0 && !inTitle) ? 2 : 1;
+        // A title drag only moves; keep the edges at zero so resize maths never runs
+        floatDragEdges = floatDragMode == 2 ? edges : 0;
+        // Stored in window space so the drag delta matches what mouseDragged reports
+        floatDragStartMouseX = (int) localX + panelOriginX;
+        floatDragStartMouseY = (int) localY + panelOriginY;
+        floatDragStartX = panelOriginX;
+        floatDragStartY = panelOriginY;
+        floatDragStartW = this.width;
+        floatDragStartH = this.height;
+        return true;
+    }
+
+    /**
+     * Applies the active gesture and writes the result back to config, so a resize survives
+     * reopening the chat. Coordinates stay in window space while the panel itself is translated.
+     */
+    private void mouseDraggedFloatWindow(double mouseX, double mouseY) {
+        if (floatDragMode == 0) return;
+        // Window bounds, never a child screen: its size is unrelated to the panel's space
+        int fullW = (int) (minecraft != null ? minecraft.getWindow().getGuiScaledWidth() : this.width + panelOriginX);
+        int fullH = (int) (minecraft != null ? minecraft.getWindow().getGuiScaledHeight() : this.height + panelOriginY);
+        int dx = (int) mouseX - floatDragStartMouseX;
+        int dy = (int) mouseY - floatDragStartMouseY;
+
+        if (floatDragMode == 1) {
+            panelOriginX = clampInt(floatDragStartX + dx, 0, Math.max(0, fullW - this.width));
+            panelOriginY = clampInt(floatDragStartY + dy, 0, Math.max(0, fullH - this.height));
+        } else {
+            // Each grabbed edge moves independently, so corners grow in both directions at once
+            int left = floatDragStartX;
+            int top = floatDragStartY;
+            int right = floatDragStartX + floatDragStartW;
+            int bottom = floatDragStartY + floatDragStartH;
+            if ((floatDragEdges & 1) != 0) left = clampInt(left + dx, 0, right - FLOAT_MIN_W);
+            if ((floatDragEdges & 2) != 0) right = clampInt(right + dx, left + FLOAT_MIN_W, fullW);
+            if ((floatDragEdges & 4) != 0) top = clampInt(top + dy, 0, bottom - FLOAT_MIN_H);
+            if ((floatDragEdges & 8) != 0) bottom = clampInt(bottom + dy, top + FLOAT_MIN_H, fullH);
+            panelOriginX = left;
+            panelOriginY = top;
+            this.width = Math.max(FLOAT_MIN_W, right - left);
+            this.height = Math.max(FLOAT_MIN_H, bottom - top);
+        }
+        syncInputGeometry();
+        persistFloatGeometry(fullW, fullH);
+    }
+
+    private void mouseReleasedFloatWindow() {
+        floatDragMode = 0;
+    }
+
+    /** Stores the window rect as percentages, matching how the config reads it back. */
+    private void persistFloatGeometry(int fullW, int fullH) {
+        if (fullW <= 0 || fullH <= 0) return;
+        // Position in thousandths so it survives a window resize; size in pixels so it does not
+        ModClientConfig.CONFIG.chatFloatX.set(panelOriginX * 1000 / fullW);
+        ModClientConfig.CONFIG.chatFloatY.set(panelOriginY * 1000 / fullH);
+        ModClientConfig.CONFIG.chatFloatPxW.set(this.width);
+        ModClientConfig.CONFIG.chatFloatPxH.set(this.height);
+    }
+
+    private static int clampInt(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    /** The panel needs its own surface, since the world shows through around it. */
+    private void drawPanelShell(GuiGraphics g) {
+        Ui.fillRoundedRect(g, 0, 0, this.width, this.height, 6, Theme.screenBgSolid());
+        // The picture sits above the flat fill but below every control, so text keeps its contrast.
+        // The pose is already translated into the panel, so the panel origin goes along for the
+        // scissor, which works in window space.
+        if (cn.sarskin.ChatSphere.client.background.ChatBackgroundRenderer.active()) {
+            cn.sarskin.ChatSphere.client.background.ChatBackgroundRenderer.draw(
+                    g, 0, 0, this.width, this.height, panelOriginX, panelOriginY);
+        }
+        if (Theme.popupBorderVisible()) {
+            Ui.renderRoundedOutline(g, 0, 0, this.width, this.height, 6, Theme.popupOutline());
+        }
+        // Two short strokes mark the corner as draggable, the usual window resize affordance
+        if (floatWindowMode()) {
+            int c = Theme.textInactive();
+            int gx = this.width - 3;
+            int gy = this.height - 3;
+            for (int i = 0; i < 3; i++) {
+                int len = 4 + i * 4;
+                g.fill(gx - len, gy - i * 4 - 1, gx, gy - i * 4, c);
+            }
+        }
     }
 
     /** Messages already loaded are pre-existing and never animate. */
@@ -521,7 +815,15 @@ public class ModChatScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        // The grip sits on the panel edge, so it is tested in window space before any shift
+        if (button == 0 && mousePressedFloatWindow(mouseX - panelOriginX, mouseY - panelOriginY)) {
+            return true;
+        }
+        // Panel mode shifts drawing by the origin, so hit tests need the same shift removed
+        mouseX -= panelOriginX;
+        mouseY -= panelOriginY;
         if (button == 0) {
+            if (mouseClickedSidebarToggle(mouseX, mouseY)) return true;
             // The banner owns its band only, and never while a menu is open
             if (pinnedBannerHit && contextType == CTX_NONE
                     && mouseY >= chatAreaTop() - PINNED_BAR_H && mouseY < chatAreaTop()) {
@@ -576,7 +878,7 @@ public class ModChatScreen extends Screen {
                 }
             }
 
-            int toolbarY = this.height - 14 - TOOLBAR_HEIGHT;
+            int toolbarY = this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H;
             int btnH = TOOLBAR_HEIGHT - 2;
             int btnY = toolbarY + 1;
             if (mouseY >= toolbarY && mouseY <= toolbarY + TOOLBAR_HEIGHT) {
@@ -642,11 +944,11 @@ public class ModChatScreen extends Screen {
             }
 
             int emojiPanelX = chatLeft() + 4;
-            int emojiPanelY = this.height - 14 - TOOLBAR_HEIGHT - emojiPanel.panelH() - 4;
+            int emojiPanelY = this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H - emojiPanel.panelH() - 4;
             if (emojiPanel.mouseClicked(mouseX, mouseY, button, emojiPanelX, emojiPanelY, input)) return true;
 
             if (itemPickerPanel.visible) {
-                int ipY = this.height - 14 - TOOLBAR_HEIGHT - ItemPickerPanel.ITEM_PICKER_PANEL_H - 4;
+                int ipY = this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H - ItemPickerPanel.ITEM_PICKER_PANEL_H - 4;
                 if (itemPickerPanel.mouseClicked(mouseX, mouseY, button, chatLeft() + 4, ipY)) {
                     if (itemPickerPanel.selectedItemNbt != null && !itemPickerPanel.selectedItemNbt.isEmpty()) {
                         pendingItemNbt = itemPickerPanel.selectedItemNbt;
@@ -656,7 +958,8 @@ public class ModChatScreen extends Screen {
                 }
             }
 
-            int qpPanelY = this.height - 14 - TOOLBAR_HEIGHT - 4 - Math.min(ModClientConfig.CONFIG.quickPhrases.get().size(), 6) * 18;
+            // Same placement the renderer uses; a hand-rolled copy drifted and missed the input box
+            int qpPanelY = this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H - 4 - quickPhrasesPanel.panelH();
             if (quickPhrasesPanel.mouseClicked(mouseX, mouseY, button, chatLeft() + 4, qpPanelY, input)) return true;
 
             if (replyBar.mouseClicked(mouseX, mouseY, chatLeft(), this.width, 0, false)) {
@@ -824,7 +1127,7 @@ public class ModChatScreen extends Screen {
                             ChatHistoryManager hist = ChatHistoryManager.getInstance();
                             currentConversation = COMMAND_CONVERSATION_ID;
                             cmdHistoryEntries.clear();
-                            cmdHistoryEntries.addAll(hist.getCommandHistory(this.minecraft != null && this.minecraft.player != null ? this.minecraft.player.getUUID() : java.util.UUID.randomUUID()));
+                            cmdHistoryEntries.addAll(localCommandHistory(hist));
                             cmdHistoryPos = cmdHistoryEntries.size();
                             hist.markConversationRead(COMMAND_CONVERSATION_ID);
                             voicePlayerCache.clear();
@@ -838,6 +1141,12 @@ public class ModChatScreen extends Screen {
                         }
                         case RK_CREATE -> {
                             if (this.minecraft != null) { this.onClose(); this.minecraft.setScreen(new CreateChannelScreen(this)); }
+                        }
+                        case RK_ADDONS -> {
+                            if (this.minecraft != null) {
+                                this.onClose();
+                                this.minecraft.setScreen(new AddonCenterScreen(this));
+                            }
                         }
                         default -> { }
                     }
@@ -905,7 +1214,7 @@ public class ModChatScreen extends Screen {
                         }
                         if (entry.type == ChatMessageData.ConversationType.COMMAND) {
                             cmdHistoryEntries.clear();
-                            cmdHistoryEntries.addAll(history.getCommandHistory(this.minecraft.player.getUUID()));
+                            cmdHistoryEntries.addAll(localCommandHistory(history));
                             cmdHistoryPos = cmdHistoryEntries.size();
                             history.markConversationRead(COMMAND_CONVERSATION_ID);
                         }
@@ -955,6 +1264,13 @@ public class ModChatScreen extends Screen {
 
     /** Persist input, last conversation and history; safe to run once. */
     private void persistState() {
+        // Keep the floating rect, so switching layout modes or reopening lands on the size the
+        // player last dragged the window to, not on the default
+        if (ModClientConfig.CONFIG.chatLayoutMode.get() == 2) {
+            persistFloatGeometry(
+                    (int) minecraft.getWindow().getGuiScaledWidth(),
+                    (int) minecraft.getWindow().getGuiScaledHeight());
+        }
         if (minecraft.player != null && minecraft.player.connection != null && minecraft.player.isSleeping()) {
             minecraft.player.connection.send(new ServerboundPlayerCommandPacket(
                     minecraft.player, ServerboundPlayerCommandPacket.Action.STOP_SLEEPING));
@@ -1276,6 +1592,17 @@ public class ModChatScreen extends Screen {
         return false;
     }
 
+    /**
+     * Command history for this client. The per-uuid map misses entries after a relaunch
+     * because the screen can open before the player is known, so the local list is preferred.
+     */
+    private static List<String> localCommandHistory(ChatHistoryManager h) {
+        List<String> local = h.getLocalCommandHistory();
+        if (!local.isEmpty()) return local;
+        Minecraft mc = Minecraft.getInstance();
+        return mc.player != null ? h.getCommandHistory(mc.player.getUUID()) : new ArrayList<>();
+    }
+
     private void moveInHistory(int direction) {
         if (COMMAND_CONVERSATION_ID.equals(currentConversation)) {
             int newPos = cmdHistoryPos + direction;
@@ -1307,7 +1634,28 @@ public class ModChatScreen extends Screen {
     }
 
     @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (floatDragMode != 0) {
+            // Gesture maths works in window space, so put the origin back before applying it
+            mouseDraggedFloatWindow(mouseX, mouseY);
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (floatDragMode != 0) {
+            mouseReleasedFloatWindow();
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollY) {
+        mouseX -= panelOriginX;
+        mouseY -= panelOriginY;
         // Wheel up walks back to the first entries, like the message list
         if (Theme.stream() && mouseX < railW() && railMaxScroll() > 0) {
             int railStep = Math.max(8, railSlot() / 2);
@@ -1322,7 +1670,7 @@ public class ModChatScreen extends Screen {
         }
 
         int emojiPanelX = chatLeft() + 4;
-        int emojiPanelY = this.height - 14 - TOOLBAR_HEIGHT - emojiPanel.panelH() - 4;
+        int emojiPanelY = this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H - emojiPanel.panelH() - 4;
         if (emojiPanel.mouseScrolled(mouseX, mouseY, emojiPanelX, emojiPanelY, scrollY)) return true;
         if (quickPhrasesPanel.mouseScrolled(scrollY)) return true;
 
@@ -1341,6 +1689,8 @@ public class ModChatScreen extends Screen {
 
     @Override
     public void renderBackground(GuiGraphics guiGraphics) {
+        // A panel leaves the world visible, so it paints no window-sized backdrop of its own
+        if (panelMode()) return;
         if (Theme.originalStyle() || ModClientConfig.CONFIG.backgroundBlur.get()) {
             BackgroundBlur.blurScreen(guiGraphics, width, height);
             super.renderBackground(guiGraphics);
@@ -1351,50 +1701,84 @@ public class ModChatScreen extends Screen {
             super.renderBackground(guiGraphics);
             guiGraphics.fill(0, 0, this.width, this.height, Theme.screenBgSolid());
         }
+        // Full screen paints its own window-sized backdrop, so the picture goes on top of it here.
+        // Panel layouts draw the same picture inside drawPanelShell instead.
+        if (cn.sarskin.ChatSphere.client.background.ChatBackgroundRenderer.active()) {
+            cn.sarskin.ChatSphere.client.background.ChatBackgroundRenderer.drawScreen(
+                    guiGraphics, this.width, this.height);
+        }
     }
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
         Theme.beginFrame();
+        cn.sarskin.ChatSphere.client.background.ChatBackgroundImage.ensureLoaded();
         CustomEmojiRegistry.setCurrentChannel(currentConversation);
         // Sync dimensions when rendered as parent of an overlay screen
         Screen curScreen = minecraft.screen;
         if (curScreen != null && curScreen != this) {
-            this.width = curScreen.width;
-            this.height = curScreen.height;
+            // Panel mode re-derives its own size, so only a full-screen chat copies the window
+            if (panelMode()) {
+                applyPanelLayoutAndSyncWidgets();
+            } else {
+                this.width = curScreen.width;
+                this.height = curScreen.height;
+                syncInputGeometry();
+            }
         }
 
+        // Shift the whole panel into place; every inner coordinate stays panel-relative
+        guiGraphics.pose().pushPose();
+        guiGraphics.pose().translate(panelOriginX, panelOriginY, 0);
+        if (panelMode()) drawPanelShell(guiGraphics);
+        // Drawing is shifted, so hover maths has to use panel-local coordinates too
+        int localMouseX = mouseX - panelOriginX;
+        int localMouseY = mouseY - panelOriginY;
+
         this.renderBackground(guiGraphics);
-        super.render(guiGraphics, mouseX, mouseY, partialTick);
+        super.render(guiGraphics, localMouseX, localMouseY, partialTick);
 
         buildSidebarEntries();
-        drawRail(guiGraphics, mouseX, mouseY, System.currentTimeMillis());
-        drawSidebar(guiGraphics, mouseX, mouseY);
+        drawRail(guiGraphics, localMouseX, localMouseY, System.currentTimeMillis());
+        drawSidebar(guiGraphics, localMouseX, localMouseY);
+        drawSidebarToggle(guiGraphics, localMouseX, localMouseY);
 
         int screenWidth = this.width;
         int screenHeight = this.height;
 
         drawHeaderBar(guiGraphics);
-        renderConsoleTabs(guiGraphics, mouseX, mouseY);
+        renderConsoleTabs(guiGraphics, localMouseX, localMouseY);
         // rows scroll under the header, so keep them inside the message viewport
-        int clipBottom = screenHeight - 14 - TOOLBAR_HEIGHT - MESSAGE_BOTTOM_PAD
+        int clipBottom = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H - MESSAGE_BOTTOM_PAD
                 - (replyBar.targetIndex >= 0 ? ReplyBarWidget.BAR_HEIGHT + 2 : 0);
-        guiGraphics.enableScissor(chatLeft(), chatAreaTop(), screenWidth, clipBottom);
-        renderMessages(guiGraphics, mouseX, mouseY, screenWidth, screenHeight);
+        // Scissor takes window coordinates while the panel draws through a translate, so the
+        // clip box needs the same offset or the cut lands inside the panel
+        guiGraphics.enableScissor(chatLeft() + panelOriginX, chatAreaTop() + panelOriginY,
+                screenWidth + panelOriginX, clipBottom + panelOriginY);
+        renderMessages(guiGraphics, localMouseX, localMouseY, screenWidth, screenHeight);
         guiGraphics.disableScissor();
         // Outside the scissor on purpose: the banner lives in the band above the message viewport
-        renderPinnedBanner(guiGraphics, mouseX, mouseY, chatLeft() + 4, screenWidth - 4, chatAreaTop());
+        renderPinnedBanner(guiGraphics, localMouseX, localMouseY, chatLeft() + 4, screenWidth - 4, chatAreaTop());
         renderNotificationBar(guiGraphics, screenHeight);
 
-        guiGraphics.fill(chatLeft(), screenHeight - 14 - TOOLBAR_HEIGHT, screenWidth, screenHeight, Theme.toolbarBg());
-        this.input.render(guiGraphics, mouseX, mouseY, partialTick);
-        drawToolbar(guiGraphics, mouseX, mouseY, screenHeight, screenWidth);
+        // The strip covers the toolbar and the input row together, so the box never sits on the
+        // panel edge where the rounded corner would clip it
+        int stripTop = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H;
+        if (panelMode()) {
+            // Bottom strip of a panel has to follow the shell corners, or it spills past them
+            Ui.fillRoundedRectBottom(guiGraphics, chatLeft(), stripTop, screenWidth - chatLeft(),
+                    screenHeight - stripTop, 6, Theme.toolbarBg());
+        } else {
+            guiGraphics.fill(chatLeft(), stripTop, screenWidth, screenHeight, Theme.toolbarBg());
+        }
+        this.input.render(guiGraphics, localMouseX, localMouseY, partialTick);
+        drawToolbar(guiGraphics, localMouseX, localMouseY, screenHeight, screenWidth);
 
         if (COMMAND_CONVERSATION_ID.equals(currentConversation) && this.commandSuggestions != null) {
-            this.commandSuggestions.render(guiGraphics, mouseX, mouseY);
+            this.commandSuggestions.render(guiGraphics, localMouseX, localMouseY);
         }
 
-        renderTooltips(guiGraphics, mouseX, mouseY, screenWidth, screenHeight);
+        renderTooltips(guiGraphics, localMouseX, localMouseY, screenWidth, screenHeight);
 
         if (COMMAND_CONVERSATION_ID.equals(currentConversation)) {
             synchronized (cmdHitBoxes) {
@@ -1419,7 +1803,8 @@ public class ModChatScreen extends Screen {
         }
 
         // Panels render above messages and tooltips so nothing covers them
-        drawWidgetPanels(guiGraphics, mouseX, mouseY);
+        drawWidgetPanels(guiGraphics, localMouseX, localMouseY);
+        guiGraphics.pose().popPose();
     }
 
     private void renderHoverTooltip(GuiGraphics guiGraphics, int mouseX, int mouseY,
@@ -1477,8 +1862,9 @@ public class ModChatScreen extends Screen {
     }
 
     private void drawToolbar(GuiGraphics g, int mouseX, int mouseY, int screenHeight, int screenWidth) {
-        int ty = screenHeight - 14 - TOOLBAR_HEIGHT;
-        g.fill(chatLeft(), ty, screenWidth + 2, ty + TOOLBAR_HEIGHT, Theme.toolbarBg());
+        int ty = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H;
+        // Stop at the panel edge: overshooting it spills the bar outside a half-width panel
+        g.fill(chatLeft(), ty, screenWidth, ty + TOOLBAR_HEIGHT, Theme.toolbarBg());
 
         int btnX = chatLeft() + 4;
         int btnY = ty + 1;
@@ -1540,6 +1926,7 @@ public class ModChatScreen extends Screen {
                         case RK_CONSOLE -> tip = Component.translatable("screen.chatsphere.mod_chat.console_name");
                         case RK_EXPLORE -> tip = Component.translatable("screen.chatsphere.rail.explore");
                         case RK_JOIN -> tip = Component.translatable("screen.chatsphere.rail.join");
+                        case RK_ADDONS -> tip = Component.translatable("screen.chatsphere.addons.title");
                         default -> tip = Component.translatable("screen.chatsphere.rail.create");
                     }
                     g.renderTooltip(font, tip, rw + 8, mouseY);
@@ -1547,7 +1934,7 @@ public class ModChatScreen extends Screen {
                 }
             }
         }
-        int ty = screenHeight - 14 - TOOLBAR_HEIGHT;
+        int ty = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H;
         int btnY = ty + 1;
         int iconSize = TOOLBAR_HEIGHT - 2;
         int btnX = chatLeft() + 4;
@@ -1709,16 +2096,18 @@ public class ModChatScreen extends Screen {
         g.pose().pushPose();
         g.pose().translate(0, 0, 200);
         if (emojiPanel.visible) {
-            emojiPanel.render(g, chatLeft() + 4, this.height - 14 - TOOLBAR_HEIGHT - emojiPanel.panelH() - 4, mouseX, mouseY);
+            // Tell the panel how much room is left, so a narrow chat panel still fits it
+            emojiPanel.setWidthBudget(Math.max(0, this.width - chatLeft() - 8));
+            emojiPanel.render(g, chatLeft() + 4, this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H - emojiPanel.panelH() - 4, mouseX, mouseY, panelOriginX, panelOriginY);
         }
 
         if (quickPhrasesPanel.visible) {
-            int qpY = this.height - 14 - TOOLBAR_HEIGHT - 4 - quickPhrasesPanel.panelH();
+            int qpY = this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H - 4 - quickPhrasesPanel.panelH();
             quickPhrasesPanel.render(g, chatLeft() + 4, qpY, mouseX, mouseY);
         }
 
         if (itemPickerPanel.visible) {
-            int ipY = this.height - 14 - TOOLBAR_HEIGHT - ItemPickerPanel.ITEM_PICKER_PANEL_H - 4;
+            int ipY = this.height - TOOLBAR_HEIGHT - INPUT_STRIP_H - ItemPickerPanel.ITEM_PICKER_PANEL_H - 4;
             itemPickerPanel.render(g, mouseX, mouseY, chatLeft() + 4, ipY);
         }
 
@@ -2199,7 +2588,7 @@ public class ModChatScreen extends Screen {
             int row = view != null ? view.indexOf(i) : i;
             if (row < 0) return;
 
-            int areaBottom = height - 14 - TOOLBAR_HEIGHT - MESSAGE_BOTTOM_PAD
+            int areaBottom = height - TOOLBAR_HEIGHT - INPUT_STRIP_H - MESSAGE_BOTTOM_PAD
                     - (replyBar.targetIndex >= 0 ? ReplyBarWidget.BAR_HEIGHT + 2 : 0);
             int space = areaBottom - chatAreaTop();
 
@@ -2481,6 +2870,9 @@ public class ModChatScreen extends Screen {
         railItems.add(new RailItem(RK_EXPLORE, null));
         railItems.add(new RailItem(RK_JOIN, null));
         railItems.add(new RailItem(RK_CREATE, null));
+        if (ModClientConfig.CONFIG.showAddonRailButton.get()) {
+            railItems.add(new RailItem(RK_ADDONS, null));
+        }
         railScroll = Math.max(0, Math.min(railScroll, railMaxScroll()));
     }
 
@@ -2488,6 +2880,9 @@ public class ModChatScreen extends Screen {
         int rw = railW();
         if (rw == 0) return;
         int icon = railIcon();
+        // Scissor is in window space and ignores the pose, so the panel offset is added by hand.
+        // Without it a partially scrolled icon paints its rounded block past the panel edge.
+        g.enableScissor(panelOriginX, panelOriginY, panelOriginX + rw, panelOriginY + this.height);
         g.fill(0, 0, rw, this.height, Theme.railBg());
         g.fill(rw - 1, 0, rw, this.height, Theme.railSep());
         int iconX = (rw - icon) / 2;
@@ -2550,6 +2945,8 @@ public class ModChatScreen extends Screen {
                 case RK_EXPLORE -> g.blit(SEARCH_ICON, iconX + (icon - 16) / 2, drawY + (icon - 16) / 2, 0, 0, 16, 16, 16, 16);
                 case RK_JOIN -> g.blit(JOIN_CHANNEL_ICON, iconX + (icon - 16) / 2, drawY + (icon - 16) / 2, 0, 0, 16, 16, 16, 16);
                 case RK_CREATE -> g.blit(CREATE_CHANNEL_ICON, iconX + (icon - 16) / 2, drawY + (icon - 16) / 2, 0, 0, 16, 16, 16, 16);
+                // A 2x2 block grid, the usual sign for a set of extensions
+                case RK_ADDONS -> g.blit(ADDONS_ICON, iconX + (icon - 16) / 2, drawY + (icon - 16) / 2, 0, 0, 16, 16, 16, 16);
                 default -> { }
             }
             // After the icon, so an uploaded picture cannot cover the active marker
@@ -2557,6 +2954,7 @@ public class ModChatScreen extends Screen {
                 g.fill(2, drawY + 8, 4, drawY + icon - 8, 0xFFFFFFFF);
             }
         }
+        g.disableScissor();
     }
 
     private static int groupUnread(ChatHistoryManager history, String groupId) {
@@ -2590,10 +2988,16 @@ public class ModChatScreen extends Screen {
     }
 
     private void drawSidebar(GuiGraphics guiGraphics, int mouseX, int mouseY) {
+        // Collapsed away in a narrow panel, and drawing it would overlap the message column
+        if (sidebarWidth() <= 0) return;
         boolean shifted = railW() > 0;
         if (shifted) guiGraphics.pose().pushPose();
         if (shifted) guiGraphics.pose().translate(sidebarLeft(), 0, 0);
         int xo = sidebarLeft();
+        // Scissor works in window space and ignores the pose, so both offsets are added by hand;
+        // a scrolled list otherwise paints rows past the top and bottom edges
+        guiGraphics.enableScissor(panelOriginX + xo, panelOriginY,
+                panelOriginX + xo + sidebarWidth(), panelOriginY + this.height);
         guiGraphics.fill(0, 0, sidebarWidth(), this.height, Theme.sidebarBg());
 
         int y = SIDEBAR_TOP - sidebarScroll;
@@ -2720,6 +3124,7 @@ public class ModChatScreen extends Screen {
         // A shorter list after switching conversations must keep the offset in range
         sidebarScroll = Math.max(0, Math.min(sidebarScroll, sidebarMaxScroll()));
         if (shifted) guiGraphics.pose().popPose();
+        guiGraphics.disableScissor();
     }
 
     /** Joins or leaves the room on click, so no gear; occupants render under it via {@link #renderVoiceMemberEntry}. */
@@ -2806,6 +3211,24 @@ public class ModChatScreen extends Screen {
         PlayerFaceRenderer.draw(guiGraphics, PlayerSkinCache.getSkin(uuid), x, y, size);
         int r = Theme.avatarRadius();
         if (r > 0) Ui.fillAvatarCorners(guiGraphics, x, y, size, r, cornerColor);
+    }
+
+    /**
+     * Draws the portrait for a chat row, preferring a virtual participant's own art.
+     *
+     * A participant has no skin, so drawing it through PlayerFaceRenderer would fall back to the
+     * default Steve; its registered texture is used instead, sized to the row.
+     */
+    private void drawMessageAvatar(GuiGraphics g, ChatMessageData msg, int x, int y, int size, int cornerColor) {
+        cn.sarskin.ChatSphere.api.VirtualParticipant participant =
+                cn.sarskin.ChatSphere.client.addon.VirtualParticipants.forMessage(msg.messageId());
+        if (participant != null && participant.portrait() != null) {
+            g.blit(participant.portrait(), x, y, size, size, 8f, 8f, 8, 8, 64, 64);
+            int r = Theme.avatarRadius();
+            if (r > 0) Ui.fillAvatarCorners(g, x, y, size, r, cornerColor);
+            return;
+        }
+        drawPlayerFace(g, msg.senderUuid(), x, y, size, cornerColor);
     }
 
     private void drawHeaderBar(GuiGraphics guiGraphics) {
@@ -2910,7 +3333,7 @@ public class ModChatScreen extends Screen {
         }
         if (unread <= 0) return;
 
-        int barY = screenHeight - 14 - TOOLBAR_HEIGHT - NOTIF_BAR_H;
+        int barY = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H - NOTIF_BAR_H;
         notifBarY = barY;
         int barH = NOTIF_BAR_H;
 
@@ -3007,7 +3430,7 @@ public class ModChatScreen extends Screen {
         int chatAreaLeft = chatLeft() + 4;
         int chatAreaRight = screenWidth - 4;
         int chatAreaTop = chatAreaTop();
-        int chatAreaBottom = screenHeight - 14 - TOOLBAR_HEIGHT - MESSAGE_BOTTOM_PAD - (replyBar.targetIndex >= 0 ? ReplyBarWidget.BAR_HEIGHT + 2 : 0);
+        int chatAreaBottom = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H - MESSAGE_BOTTOM_PAD - (replyBar.targetIndex >= 0 ? ReplyBarWidget.BAR_HEIGHT + 2 : 0);
 
         ChatHistoryManager history = ChatHistoryManager.getInstance();
         List<ChatMessageData> messages = history.getMessagesByConversation(currentConversation);
@@ -3264,7 +3687,7 @@ public class ModChatScreen extends Screen {
             int avSize = rowAvatarSize();
             int avX = textX - avSize - 8;
             int avY = rowTop + 2;
-            drawPlayerFace(g, msg.senderUuid(), avX, avY, avSize, Theme.sidebarBg());
+            drawMessageAvatar(g, msg, avX, avY, avSize, Theme.sidebarBg());
             // Avatar hit area (includes name/action column)
             synchronized (avatarHitBoxes) {
                 avatarHitBoxes.add(new AvatarHit(areaLeft, rowTop, Math.min(textX - areaLeft, rowAvatarCol() - 4), rowH,
@@ -3282,19 +3705,26 @@ public class ModChatScreen extends Screen {
         }
         if (!merge && showName) {
             String nameStr = msg.senderName().getString();
-            g.drawString(mc.font, nameStr, textX, rowTop, Theme.nameColor(nameStr), false);
+            cn.sarskin.ChatSphere.api.VirtualParticipant speaker =
+                    cn.sarskin.ChatSphere.client.addon.VirtualParticipants.forMessage(msg.messageId());
+            int nameColor = speaker != null && speaker.nameColor() != 0
+                    ? 0xFF000000 | speaker.nameColor()
+                    : Theme.nameColor(nameStr);
+            g.drawString(mc.font, nameStr, textX, rowTop, nameColor, false);
+            // A short tag after the name marks the speaker as something other than a player
+            if (speaker != null && !speaker.tag().isEmpty()) {
+                String tag = speaker.tag();
+                int tagX = textX + mc.font.width(nameStr) + 4;
+                g.drawString(mc.font, tag, tagX, rowTop, Theme.textDim(), false);
+            }
         }
         if (!merge) {
             String ts = ChatHistoryManager.formatTimestampSmart(msg.timestamp());
             int tsX = areaRight - mc.font.width(ts) - 4;
-            if (msg.duplicateCount() > 1) {
-                String dupLabel = "x" + msg.duplicateCount();
-                g.drawString(mc.font, dupLabel, tsX - mc.font.width(dupLabel) - 3, rowTop, 0xFFAA66AA, false);
-            }
             g.drawString(mc.font, ts, tsX, rowTop, Theme.textDim(), false);
-        } else if (msg.duplicateCount() > 1) {
-            String dupLabel = "x" + msg.duplicateCount();
-            g.drawString(mc.font, dupLabel, areaRight - mc.font.width(dupLabel) - 4, rowTop + 2, 0xFFAA66AA, false);
+        }
+        if (dupW > 0) {
+            drawDupBadge(g, msg, areaRight - mc.font.width(dupLabelOf(msg)) - 4, rowTop + headerH + 1, areaLeft, areaRight);
         }
 
         if (msg.replyContent() != null) {
@@ -3373,6 +3803,25 @@ public class ModChatScreen extends Screen {
         if (fadeP >= 0) g.setColor(1f, 1f, 1f, 1f);
         if (animating) g.pose().popPose();
         return new RowPaint(rowH + 2, pureEmoji, emojiBlockX, emojiBlockY, emojiBlockW, emojiBlockH, hovered);
+    }
+
+    /** The repeat badge text, or null when the message stands alone. */
+    private static String dupLabelOf(ChatMessageData msg) {
+        return msg.duplicateCount() > 1 ? "x" + msg.duplicateCount() : null;
+    }
+
+    /**
+     * The one place that paints a repeat badge. Both render paths call it, so a placement tweak
+     * only has to happen here instead of in every branch.
+     */
+    private static void drawDupBadge(GuiGraphics g, ChatMessageData msg, int x, int y,
+                                     int areaLeft, int areaRight) {
+        String label = dupLabelOf(msg);
+        if (label == null) return;
+        int width = Minecraft.getInstance().font.width(label);
+        // Keep the badge inside the message column no matter which side the caller picked
+        int drawX = Math.max(areaLeft + 2, Math.min(x, areaRight - width - 2));
+        g.drawString(Minecraft.getInstance().font, label, drawX, y, 0xFFFFAA00, false);
     }
 
     private int renderMessageBubble(GuiGraphics guiGraphics, ChatMessageData msg,
@@ -3519,25 +3968,21 @@ public class ModChatScreen extends Screen {
         }
 
         if (dupLabel != null) {
-            int dupColor = 0xFFFFAA00;
-            int dupX, dupY = bubbleY + (bubbleH - lineH) / 2;
-            if (msg.conversationType() == ChatMessageData.ConversationType.COMMAND) {
+            int dupX;
+            if (msg.conversationType() == ChatMessageData.ConversationType.COMMAND
+                    || msg.isOwn()) {
                 dupX = bubbleX - dupW - 2;
-            } else if (msg.isOwn()) {
-                dupX = bubbleX - dupW;
             } else {
                 dupX = bubbleX + bubbleW + 2;
             }
-            if (dupX >= chatLeft() + 4) {
-                guiGraphics.drawString(mc.font, dupLabel, dupX, dupY, dupColor, false);
-            }
+            drawDupBadge(guiGraphics, msg, dupX, bubbleY + (bubbleH - lineH) / 2, areaLeft, areaRight);
         }
 
         if (showAvatar && !isCommand) {
             UUID senderUuid = msg.senderUuid();
             if (senderUuid != null) {
                 int avX = msg.isOwn() ? areaRight - AVATAR_SIZE : areaLeft;
-                drawPlayerFace(guiGraphics, senderUuid, avX, bubbleY + 4, AVATAR_SIZE, bgColor);
+                drawMessageAvatar(guiGraphics, msg, avX, bubbleY + 4, AVATAR_SIZE, bgColor);
             }
         }
 
@@ -3610,7 +4055,9 @@ public class ModChatScreen extends Screen {
                             vmX, vmY, Theme.textDim(), false);
                 }
             } else {
-                guiGraphics.enableScissor(bubbleX, bubbleY, bubbleX + bubbleW, bubbleY + bubbleH);
+                // Scissor ignores the pose translate, so the panel offset has to be added here too
+                guiGraphics.enableScissor(bubbleX + panelOriginX, bubbleY + panelOriginY,
+                        bubbleX + bubbleW + panelOriginX, bubbleY + bubbleH + panelOriginY);
                 int ly = textY;
                 for (int li = 0; li < displayLines.size(); li++) {
                     Component line = displayLines.get(li);
@@ -3687,6 +4134,94 @@ public class ModChatScreen extends Screen {
         return bubbleH + 2;
     }
 
+    /**
+     * Draws the floating window over the HUD while it is pinned, so the player keeps seeing chat
+     * without reopening the screen. Only a preview is drawn; clicks still open the real screen, so
+     * gameplay input is never captured by a pinned window.
+     */
+    public static boolean renderPinnedFloatWindow(GuiGraphics g) {
+        if (ModClientConfig.CONFIG.chatLayoutMode.get() != 2) return false;
+        if (!ModClientConfig.CONFIG.chatFloatPinned.get()) return false;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.options.hideGui) return false;
+
+        int fullW = g.guiWidth();
+        int fullH = g.guiHeight();
+        // One resolver feeds both the preview and the screen, so the boxes always match
+        int[] rect = floatRect(fullW, fullH);
+        int x = rect[0];
+        int y = rect[1];
+        int w = rect[2];
+        int h = rect[3];
+
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0);
+
+        // A quiet surface of its own, with the opacity the player picked for it
+        int surfaceAlpha = clampInt(ModClientConfig.CONFIG.chatFloatPinnedAlpha.get(), 0, 100) * 255 / 100;
+        Ui.fillRoundedRect(g, 0, 0, w, h, 6, (surfaceAlpha << 24) | (Theme.screenBgSolid() & 0x00FFFFFF));
+        if (Theme.popupBorderVisible()) {
+            Ui.renderRoundedOutline(g, 0, 0, w, h, 6, Theme.popupOutline());
+        }
+
+        int pad = 6;
+        int lineH = mc.font.lineHeight + 2;
+        int avatar = 8;
+        int textX = pad + avatar + 4;
+        int textW = Math.max(40, w - textX - pad);
+
+        List<ChatMessageData> recent = new ArrayList<>(ChatHistoryManager.getInstance().getRecentMessages(24));
+        Collections.reverse(recent);
+
+        // Bottom-up layout so the newest line sits at the bottom edge, like every chat ever
+        List<ChatMessageData> shown = new ArrayList<>();
+        List<Integer> heights = new ArrayList<>();
+        int used = pad;
+        for (ChatMessageData m : recent) {
+            int step = pinnedLineStep(m, textW);
+            if (used + step > h - pad) break;
+            shown.add(0, m);
+            heights.add(0, step);
+            used += step;
+        }
+
+        int rowTop = h - pad - used + pad;
+        for (int i = 0; i < shown.size(); i++) {
+            ChatMessageData m = shown.get(i);
+            int step = heights.get(i);
+
+            // Name on its own line, message under it: the shape this mod already uses
+            String name = mc.font.plainSubstrByWidth(m.senderName().getString(), textW - 30);
+            g.drawString(mc.font, name, textX, rowTop, Theme.nameColor(m.senderName().getString()), false);
+            if (m.duplicateCount() > 1) {
+                String badge = "x" + m.duplicateCount();
+                g.drawString(mc.font, badge, w - pad - mc.font.width(badge), rowTop, 0xFFFFAA00, false);
+            }
+
+            int bodyTop = rowTop + lineH;
+            int bodyLines = Math.max(1, (step - lineH) / lineH);
+            List<FormattedCharSequence> wrapped = mc.font.split(displayText(m), textW);
+            for (int li = 0; li < wrapped.size() && li < bodyLines; li++) {
+                g.drawString(mc.font, wrapped.get(li), textX, bodyTop + li * lineH, Theme.text(), false);
+            }
+
+            if (m.senderUuid() != null) {
+                PlayerFaceRenderer.draw(g, PlayerSkinCache.getSkin(m.senderUuid()), pad, rowTop, avatar);
+            }
+            rowTop += step;
+        }
+
+        g.pose().popPose();
+        return true;
+    }
+
+    /** Height of one preview row: a name line plus however many body lines it wraps to. */
+    private static int pinnedLineStep(ChatMessageData m, int textW) {
+        Minecraft mc = Minecraft.getInstance();
+        int bodyLines = Math.max(1, mc.font.split(displayText(m), textW).size());
+        return (mc.font.lineHeight + 2) * (1 + bodyLines) + 2;
+    }
+
     @Override
     public boolean isPauseScreen() {
         return false;
@@ -3734,7 +4269,7 @@ public class ModChatScreen extends Screen {
     }
 
     private int getVisibleMessageCount() {
-        int avail = (height - 14 - TOOLBAR_HEIGHT - MESSAGE_BOTTOM_PAD - chatAreaTop()) / (font.lineHeight + 10);
+        int avail = (height - TOOLBAR_HEIGHT - INPUT_STRIP_H - MESSAGE_BOTTOM_PAD - chatAreaTop()) / (font.lineHeight + 10);
         return Math.max(1, avail);
     }
 
@@ -3847,7 +4382,7 @@ public class ModChatScreen extends Screen {
         int sepInterval = ModClientConfig.CONFIG.timeSeparatorMinutes.get();
         int unreadCount = stream ? history.getUnreadCount(currentConversation) : 0;
         int areaTop = chatAreaTop();
-        int areaBottom = height - 14 - TOOLBAR_HEIGHT - MESSAGE_BOTTOM_PAD
+        int areaBottom = height - TOOLBAR_HEIGHT - INPUT_STRIP_H - MESSAGE_BOTTOM_PAD
                 - (replyBar.targetIndex >= 0 ? ReplyBarWidget.BAR_HEIGHT + 2 : 0);
         int areaLeft = chatLeft() + 4;
         int areaRight = width - 4;
@@ -3890,6 +4425,43 @@ public class ModChatScreen extends Screen {
             if (accumulated >= space) break;
         }
         return new ScrollLimit(Math.max(0, capped - idx), Math.max(0, accumulated - space));
+    }
+
+    /** The open conversation, exposed for the addon surface. */
+    public String currentConversationId() {
+        return currentConversation;
+    }
+
+    /** Switches the open chat to another conversation, for the addon surface. */
+    public void switchToConversation(String conversationId) {
+        if (conversationId == null || conversationId.isEmpty()) return;
+        if (conversationId.equals(currentConversation)) return;
+        currentConversation = conversationId;
+        voicePlayerCache.clear();
+        scrollOffset = 0;
+        ChatHistoryManager.getInstance().markConversationRead(conversationId);
+    }
+
+    /**
+     * Sends a channel message without needing an open screen. Used by the addon surface, which may
+     * act while the chat is closed.
+     */
+    public static void sendChannelChatPacketStatic(String channelId, String text,
+                                                   String replyContent, String replySender,
+                                                   String itemNbt) {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc == null || mc.getConnection() == null || mc.player == null) return;
+        if (channelId == null || channelId.isEmpty() || text == null || text.isEmpty()) return;
+        try {
+            PacketSender.toServer(ServerboundChannelActionPayload.ID,
+                    new ServerboundChannelActionPayload(
+                            ServerboundChannelActionPayload.Action.SEND_CHAT,
+                            channelId, mc.player.getUUID(),
+                            true, text, "", List.<String>of(), List.<String>of(), List.<String>of(), "", true,
+                            replyContent, replySender, itemNbt, false, "").toBuf());
+        } catch (Exception e) {
+            // A failed send must not break the caller, which may be an addon worker thread
+        }
     }
 
     private void sendChannelChatPacket(String channelId, String text, String replyContent, String replySender) {

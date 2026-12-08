@@ -42,11 +42,18 @@ dependencies {
     }
     forge "net.minecraftforge:forge:${forge_version}"
     common(project(path: ':common', configuration: 'namedElements')) { transitive false }
+    // common is pulled without transitives, so the API module is named here as well
+    implementation project(path: ':api', configuration: 'namedElements')
     compileOnly "de.maxhenkel.voicechat:voicechat-api:2.1.12"
     compileOnly "net.fabricmc:fabric-loader:${fabric_loader_version}"
     compileOnly "org.jetbrains.kotlin:kotlin-stdlib:1.9.25"
     compileOnly "su.plo.voice.api:server:2.1.13"
 }
+
+// Compile the API sources in directly, so its classes end up inside this jar and the
+// player only installs one file. The published api artifact exists for addon compilation.
+sourceSets.main.java.srcDir(project(":api").sourceSets.main.java.srcDirs)
+
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
     var replaceProperties = [

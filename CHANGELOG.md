@@ -1,3 +1,18 @@
+## 2.5.4
+
+### Added
+- Chat window size option: full screen, half-width side panel, or a small floating window
+- The panel modes leave the world visible behind the chat instead of covering the screen
+- A narrow panel starts with the channel tree folded away; the arrow on the sidebar edge toggles it
+- Custom background image for the chat window, with adjustable dimming
+- Addon API, so other mods can add badges, message actions and settings
+
+### Changed
+- The emoji panel narrows to fit a small chat panel instead of running past its edge
+- Anti-spam looks back over recent messages instead of only the previous row, so an interleaved line no longer defeats duplicate merging
+
+### Fixed
+- The Done button in settings stopped responding after a group header scrolled onto the footer
 ## 2.5.3
 
 ### Added
