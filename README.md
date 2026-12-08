@@ -8,7 +8,7 @@ A modern instant-messaging chat mod for Minecraft **NeoForge & Fabric (1.21.1)**
 
 > **License:** GNU LGPLv3 — released jars carry the LGPLv3 text and a third-party notice (`LICENSE`, `THIRD-PARTY.md`)
 > **Mod ID:** `chatsphere`
-> **Version:** 2.5.3
+> **Version:** 2.5.4
 
 ---
 
@@ -27,6 +27,7 @@ A modern instant-messaging chat mod for Minecraft **NeoForge & Fabric (1.21.1)**
 - Rich text markup (`[b]`, `[color]`, `[gradient]`, `[url]`, `[code]`), bare URLs auto-linkified
 - Link cards under messages, in three modes (off / text plus card / card only)
 - Chat images: drag and drop a png/jpg, or paste an image URL; server cached, loaded as you scroll
+- Chat window size: full screen, half-width side panel, or a floating window with a custom background
 - Anti-spam duplicate merging
 - 4 corner styles (square / pixel / rounded / stream) and custom `.ctheme` themes
 - Optional Discord bridge: mirror a channel to Discord with a webhook, or both ways with a bot token

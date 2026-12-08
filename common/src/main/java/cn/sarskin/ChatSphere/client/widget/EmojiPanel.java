@@ -35,6 +35,10 @@ public class EmojiPanel {
 
     /** Panel width fits both the built-in 8x20 grid and the custom 4x48 grid. */
     private static final int PANEL_W = 4 * 48 + 12;
+    /** Narrowest usable panel; below this the grid would lose its columns. */
+    private static final int MIN_PANEL_W = 132;
+    /** Space the host panel can spare, updated every frame by the caller. */
+    private int widthBudget = Integer.MAX_VALUE;
     /** Add-custom-emoji affordance at the right end of the search row. */
     private static final int ADD_ICON_SIZE = 12;
     private static final int NO_CATEGORY = -1;
@@ -65,6 +69,16 @@ public class EmojiPanel {
     /** Full panel height; taller while the custom group is open. */
     public int panelH() {
         return GROUP_H + CATEGORY_HEIGHT + SEARCH_HEIGHT + gridH() + HINT_HEIGHT;
+    }
+
+    /** Widest the panel may be, narrowed further when the chat panel is short on room. */
+    public int panelW() {
+        return Math.max(MIN_PANEL_W, Math.min(PANEL_W, widthBudget));
+    }
+
+    /** Called each frame with the space the chat panel can give, so a narrow panel still fits. */
+    public void setWidthBudget(int budget) {
+        widthBudget = budget;
     }
 
     /** Real vertical size of one line; custom emoji rows are 48px tall. */
@@ -104,48 +118,58 @@ public class EmojiPanel {
     }
 
     public void render(GuiGraphics g, int panelX, int panelY, int mouseX, int mouseY) {
+        render(g, panelX, panelY, mouseX, mouseY, 0, 0);
+    }
+
+    /**
+     * Draws the panel. The origin is where the panel's local space starts in window coordinates;
+     * scissors ignore the pose matrix, so they need it added by hand or the grid and tabs clip
+     * against the wrong rectangle in a half panel or a floating window.
+     */
+    public void render(GuiGraphics g, int panelX, int panelY, int mouseX, int mouseY,
+                       int originX, int originY) {
         if (!visible) return;
 
         hoveredEmoji = null;
 
         int radius = Theme.cardRadius();
-        Ui.fillRoundedRect(g, panelX, panelY, PANEL_W, panelH(), radius, Theme.popupBg());
+        Ui.fillRoundedRect(g, panelX, panelY, panelW(), panelH(), radius, Theme.popupBg());
         if (Theme.popupBorderVisible()) {
-            Ui.renderRoundedOutline(g, panelX, panelY, PANEL_W, panelH(), radius, Theme.popupOutline());
+            Ui.renderRoundedOutline(g, panelX, panelY, panelW(), panelH(), radius, Theme.popupOutline());
         }
 
         var font = Minecraft.getInstance().font;
 
-        drawGroupTabs(g, panelX, panelY, mouseX, mouseY);
+        drawGroupTabs(g, panelX, panelY, mouseX, mouseY, originX, originY);
 
         int secondRowY = panelY + GROUP_H;
         if (selectedGroup == GROUP_BUILTIN) {
-            drawCategoryTabs(g, panelX, secondRowY, mouseX, mouseY);
+            drawCategoryTabs(g, panelX, secondRowY, mouseX, mouseY, originX, originY);
         } else {
             g.drawString(font, Component.translatable("emoji.panel.group_custom"),
                     panelX + 6, secondRowY + 4, Theme.textInactive(), false);
         }
 
         int searchY = panelY + GROUP_H + CATEGORY_HEIGHT;
-        g.fill(panelX + 3, searchY + 1, panelX + PANEL_W - 3, searchY + SEARCH_HEIGHT - 1, Theme.inputBg());
+        g.fill(panelX + 3, searchY + 1, panelX + panelW() - 3, searchY + SEARCH_HEIGHT - 1, Theme.inputBg());
         String searchDisplay = editingFilter ? filterText + (System.currentTimeMillis() / 600 % 2 == 0 ? "|" : "") : (filterText.isEmpty()
                 ? Component.translatable("emoji.panel.search_hint").getString() : filterText);
         int searchColor = filterText.isEmpty() ? Theme.searchPlaceholder() : Theme.text();
         g.drawString(font, searchDisplay, panelX + 6, searchY + 3, searchColor, false);
         boolean manageHover = CustomEmojiRegistry.enabled()
-                && mouseX >= panelX + PANEL_W - 17 && mouseX < panelX + PANEL_W - 3
+                && mouseX >= panelX + panelW() - 17 && mouseX < panelX + panelW() - 3
                 && mouseY >= searchY + 1 && mouseY < searchY + SEARCH_HEIGHT - 1;
         if (manageHover) {
-            Ui.fillRoundedRect(g, panelX + PANEL_W - 17, searchY + 1, 14, SEARCH_HEIGHT - 2, 3, Theme.menuHover());
+            Ui.fillRoundedRect(g, panelX + panelW() - 17, searchY + 1, 14, SEARCH_HEIGHT - 2, 3, Theme.menuHover());
         }
         if (CustomEmojiRegistry.enabled()) {
-            int iconX = panelX + PANEL_W - 17 + (14 - ADD_ICON_SIZE) / 2;
+            int iconX = panelX + panelW() - 17 + (14 - ADD_ICON_SIZE) / 2;
             int iconY = searchY + (SEARCH_HEIGHT - ADD_ICON_SIZE) / 2;
             Ui.drawAddIcon(g, iconX, iconY, ADD_ICON_SIZE, manageHover);
         }
         int gridY = searchY + SEARCH_HEIGHT;
         int gridHeight = gridH();
-        g.enableScissor(panelX + 2, gridY, panelX + PANEL_W - 2, gridY + gridHeight);
+        g.enableScissor(originX + panelX + 2, originY + gridY, originX + panelX + panelW() - 2, originY + gridY + gridHeight);
 
         List<LineEntry> lines = buildLines();
 
@@ -205,8 +229,8 @@ public class EmojiPanel {
         g.disableScissor();
 
         int hintY = gridY + gridHeight;
-        g.fill(panelX + 2, hintY, panelX + PANEL_W - 2, hintY + HINT_HEIGHT, Theme.inputBg());
-        g.enableScissor(panelX + 2, hintY, panelX + PANEL_W - 2, hintY + HINT_HEIGHT);
+        g.fill(panelX + 2, hintY, panelX + panelW() - 2, hintY + HINT_HEIGHT, Theme.inputBg());
+        g.enableScissor(originX + panelX + 2, originY + hintY, originX + panelX + panelW() - 2, originY + hintY + HINT_HEIGHT);
         if (hoveredEmoji != null) {
             Component hint;
             if (CustomEmojiRegistry.isCustom(hoveredEmoji.shortcode())) {
@@ -216,7 +240,7 @@ public class EmojiPanel {
                 hint = Component.literal(hoveredEmoji.unicode() + " " + hoveredEmoji.shortcode() + " ")
                         .append(Component.literal(hoveredEmoji.name()).withStyle(ChatFormatting.GRAY));
             }
-            g.drawString(font, font.substrByWidth(hint, PANEL_W - 10).getString(), panelX + 5, hintY + 3, 0xFFFFCC00, false);
+            g.drawString(font, font.substrByWidth(hint, panelW() - 10).getString(), panelX + 5, hintY + 3, 0xFFFFCC00, false);
         } else {
             int total = EmojiRegistry.getAll().size() + CustomEmojiRegistry.list().size();
             g.drawString(font, Component.translatable("emoji.panel.emoji_count", total), panelX + 5, hintY + 3, Theme.searchPlaceholder(), false);
@@ -229,11 +253,11 @@ public class EmojiPanel {
             int barH = Math.max(8, gridHeight * gridHeight / contentH);
             int scrolledPx = heightBefore(lines, scrollOffset);
             int barY = gridY + (gridHeight - barH) * scrolledPx / (contentH - gridHeight);
-            g.fill(panelX + PANEL_W - 3, barY, panelX + PANEL_W - 1, barY + barH, Theme.scrollThumb());
+            g.fill(panelX + panelW() - 3, barY, panelX + panelW() - 1, barY + barH, Theme.scrollThumb());
         }
     }
 
-    private void drawGroupTabs(GuiGraphics g, int panelX, int panelY, int mouseX, int mouseY) {
+    private void drawGroupTabs(GuiGraphics g, int panelX, int panelY, int mouseX, int mouseY, int originX, int originY) {
         var font = Minecraft.getInstance().font;
         int tabY = panelY + 2;
         int tabH = GROUP_H - 4;
@@ -319,15 +343,15 @@ public class EmojiPanel {
         return result;
     }
 
-    private void drawCategoryTabs(GuiGraphics g, int panelX, int rowY, int mouseX, int mouseY) {
+    private void drawCategoryTabs(GuiGraphics g, int panelX, int rowY, int mouseX, int mouseY, int originX, int originY) {
         var font = Minecraft.getInstance().font;
         List<String> cats = EmojiRegistry.getCategories();
         int tabY = rowY + 2;
         int tabH = CATEGORY_HEIGHT - 4;
         int areaX0 = panelX + CATEGORY_AREA_LEFT;
-        int areaX1 = panelX + PANEL_W - CATEGORY_AREA_RIGHT_OFFSET;
+        int areaX1 = panelX + panelW() - CATEGORY_AREA_RIGHT_OFFSET;
 
-        g.enableScissor(areaX0, tabY, areaX1, tabY + tabH);
+        g.enableScissor(originX + areaX0, originY + tabY, originX + areaX1, originY + tabY + tabH);
 
         int totalW = 0;
         int[] tabWidths = new int[cats.size() + 1];
@@ -380,7 +404,7 @@ public class EmojiPanel {
         int mx = (int) mouseX;
         int my = (int) mouseY;
 
-        if (mx < panelX || mx > panelX + PANEL_W || my < panelY || my > panelY + panelH()) {
+        if (mx < panelX || mx > panelX + panelW() || my < panelY || my > panelY + panelH()) {
             visible = false;
             return false;
         }
@@ -452,7 +476,7 @@ public class EmojiPanel {
         int searchY = panelY + GROUP_H + CATEGORY_HEIGHT;
         if (my >= searchY && my <= searchY + SEARCH_HEIGHT) {
             // Manage custom emoji button wins over focusing the search box
-            if (CustomEmojiRegistry.enabled() && mx >= panelX + PANEL_W - 17 && mx <= panelX + PANEL_W - 3) {
+            if (CustomEmojiRegistry.enabled() && mx >= panelX + panelW() - 17 && mx <= panelX + panelW() - 3) {
                 Minecraft mc = Minecraft.getInstance();
                 if (mc.screen != null) {
                     visible = false;
@@ -494,14 +518,14 @@ public class EmojiPanel {
 
     public boolean mouseScrolled(double mouseX, double mouseY, int panelX, int panelY, double scrollY) {
         if (!visible) return false;
-        if (mouseX < panelX || mouseX >= panelX + PANEL_W
+        if (mouseX < panelX || mouseX >= panelX + panelW()
                 || mouseY < panelY || mouseY >= panelY + panelH()) return false;
 
         if (selectedGroup == GROUP_BUILTIN) {
             int tabY = panelY + GROUP_H + 2;
             int tabH = CATEGORY_HEIGHT - 4;
             int areaX0 = panelX + CATEGORY_AREA_LEFT;
-            int areaX1 = panelX + PANEL_W - CATEGORY_AREA_RIGHT_OFFSET;
+            int areaX1 = panelX + panelW() - CATEGORY_AREA_RIGHT_OFFSET;
             if (mouseX >= areaX0 && mouseX < areaX1 && mouseY >= tabY && mouseY < tabY + tabH) {
                 categoryScroll -= (int) scrollY * 20;
                 return true;

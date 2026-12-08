@@ -57,6 +57,19 @@ public final class Ui {
 
     private static final Map<Integer, int[]> CORNER_ALPHA_CACHE = new HashMap<>();
 
+    /** Rounded only along the bottom edge, for strips against a panel border. */
+    public static void fillRoundedRectBottom(GuiGraphics g, int x, int y, int w, int h, int r, int color) {
+        if (r <= 0 || Theme.cornerStyle() == 0 || h <= r) {
+            g.fill(x, y, x + w, y + h, color);
+            return;
+        }
+        g.fill(x, y, x + w, y + h - r, color);
+        for (int row = 0; row < r; row++) {
+            int inset = cornerInset(r, r - row - 1);
+            g.fill(x + inset, y + h - r + row, x + w - inset, y + h - r + row + 1, color);
+        }
+    }
+
     public static void fillRoundedRect(GuiGraphics g, int x, int y, int w, int h, int r, int color) {
         switch (Theme.cornerStyle()) {
             case 0:

@@ -257,6 +257,10 @@ public class ChatDataStore {
         }
         root.add("commandHistory", cmdHistObj);
 
+        JsonArray localCmdArr = new JsonArray();
+        for (String cmd : data.localCommandHistory) localCmdArr.add(cmd);
+        root.add("localCommandHistory", localCmdArr);
+
         if (data.savedInput != null && !data.savedInput.isEmpty())
             root.addProperty("savedInput", data.savedInput);
 
@@ -424,6 +428,16 @@ public class ChatDataStore {
             }
         }
 
+        if (obj.has("localCommandHistory")) {
+            try {
+                for (JsonElement el : obj.getAsJsonArray("localCommandHistory")) {
+                    data.localCommandHistory.add(el.getAsString());
+                }
+            } catch (Exception ex) {
+                LOGGER.warn("Skipping corrupt local command history: {}", ex.getMessage());
+            }
+        }
+
         if (obj.has("commandHistory")) {
             JsonObject cmdHistObj = obj.getAsJsonObject("commandHistory");
             for (Map.Entry<String, JsonElement> e : cmdHistObj.entrySet()) {
@@ -487,6 +501,8 @@ public class ChatDataStore {
         public final Map<String, String> privateDisplayNames = new LinkedHashMap<>();
         public final Map<String, ChannelConfig> channelConfigs = new LinkedHashMap<>();
         public final Map<String, List<String>> commandHistory = new LinkedHashMap<>();
+        /** Command history for this client alone, so it outlives a change of server player id. */
+        public final List<String> localCommandHistory = new ArrayList<>();
         public String savedInput;
         public String lastConversation;
         public final List<String> blockedPlayers = new ArrayList<>();

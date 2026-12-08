@@ -28,6 +28,9 @@ base {
 // compiling it here (and for Fabric) is safe; no transform output is needed.
 sourceSets.main.java.srcDir(project(":common").sourceSets.main.java.srcDirs)
 sourceSets.main.resources.srcDir(project(":common").sourceSets.main.resources.srcDirs)
+// The API sources are compiled in as well, so its classes end up inside this jar rather than a
+// second file the player would have to install.
+sourceSets.main.java.srcDir(project(":api").sourceSets.main.java.srcDirs)
 
 sourceSets.main.resources {
     exclude("opencode.json")
@@ -49,6 +52,8 @@ dependencies {
     }
     neoForge "net.neoforged:neoforge:${neo_version}"
     common(project(path: ':common', configuration: 'namedElements')) { transitive false }
+    // common is pulled without transitives, so the API module is named here as well
+    implementation project(path: ':api', configuration: 'namedElements')
     compileOnly "de.maxhenkel.voicechat:voicechat-api:2.1.12"
     compileOnly "su.plo.voice.api:server:2.1.13"
 }

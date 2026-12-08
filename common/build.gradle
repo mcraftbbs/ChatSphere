@@ -21,6 +21,11 @@ loom {
 }
 
 dependencies {
+    // The public surface. api/ never references this module, which is what keeps the published
+    // API stable while the internals here move freely. architectury's transform replaces the
+    // project dependency with the remapped variant, so plain implementation is the right scope.
+    implementation project(":api")
+
     minecraft "com.mojang:minecraft:${minecraft_version}"
     mappings loom.layered {
         officialMojangMappings()

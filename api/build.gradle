@@ -1,0 +1,43 @@
+plugins {
+    id 'java'
+    id 'maven-publish'
+    id 'architectury-plugin' version "${architectury_version}"
+    id 'dev.architectury.loom' version "${loom_version}"
+}
+
+architectury {
+    common("neoforge", "fabric")
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+loom {
+    noIntermediateMappings()
+    // No Minecraft run configs: this module only produces a publishable API jar
+}
+
+repositories {
+    maven { url = 'https://maven.parchmentmc.org' }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    mappings loom.layered {
+        officialMojangMappings()
+        parchment("org.parchmentmc.data:parchment-${parchment_minecraft_version}:${parchment_mappings_version}@zip")
+    }
+    // Note: no ChatSphere module appears here on purpose. Anything the API needs from the mod
+    // itself has to be declared as an interface in this module, or the dependency would break the
+    // isolation that lets the main mod refactor freely.
+}
+
+// The publishable surface. Architectury transforms the plain jar for each platform, so the base
+// name has to come from the archivesName setting rather than a custom jar block.
+base {
+    archivesName = 'chatsphere-api'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}

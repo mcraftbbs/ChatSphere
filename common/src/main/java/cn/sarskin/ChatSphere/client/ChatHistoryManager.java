@@ -157,20 +157,19 @@ public class ChatHistoryManager {
                 }
             }
             if (ModServerConfig.CONFIG.antiSpam.get() && !messages.isEmpty()) {
-                ChatMessageData last = null;
-                for (int i = messages.size() - 1; i >= 0; i--) {
+                // Look back over the recent window, not just the previous row: an older mod can
+                // interleave its own lines, and a single row between repeats used to defeat this
+                int from = Math.max(0, messages.size() - ANTI_SPAM_LOOKBACK);
+                for (int i = messages.size() - 1; i >= from; i--) {
                     ChatMessageData m = messages.get(i);
-                    if (m.conversationId().equals(conversationId)) {
-                        last = m;
-                        break;
-                    }
-                }
-                if (last != null && last.senderName().getString().equals(senderName.getString())
-                        && last.content().getString().equals(contentStr)
-                        && Objects.equals(last.replyContent(), replyContent)
-                        && Objects.equals(last.replySender(), replySender)
-                        && Objects.equals(last.itemNbt(), itemNbt)) {
-                    last.setDuplicateCount(last.duplicateCount() + 1);
+                    if (!m.conversationId().equals(conversationId)) continue;
+                    if (!m.senderName().getString().equals(senderName.getString())) continue;
+                    if (!m.content().getString().equals(contentStr)) continue;
+                    if (!Objects.equals(m.replyContent(), replyContent)) continue;
+                    if (!Objects.equals(m.replySender(), replySender)) continue;
+                    if (!Objects.equals(m.itemNbt(), itemNbt)) continue;
+                    m.setDuplicateCount(m.duplicateCount() + 1);
+                    // Keep the merged row where it is, so the counter stays put instead of jumping
                     newMessageSinceLastCheck = true;
                     if (!isOwn) notifySoundForMessage(content, type, conversationId);
                     return;
@@ -193,6 +192,9 @@ public class ChatHistoryManager {
             }
             messages.add(msg);
             messagesVersion++;
+            // Notify addons outside the synchronized block would be ideal, but the message must be
+            // in history first; listeners are required to return quickly for this reason.
+            cn.sarskin.ChatSphere.client.addon.AddonRegistry.fireMessage(msg);
         }
         if (senderUuid != null && type == ChatMessageData.ConversationType.CHANNEL) {
             synchronized (channelConfigs) {
@@ -449,6 +451,8 @@ public class ChatHistoryManager {
         }
     }
 
+    /** How far back the anti-spam merge looks, matching what a busy channel shows at once. */
+    private static final int ANTI_SPAM_LOOKBACK = 40;
     private static final DateTimeFormatter TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
     // Precompiled per-locale date formatters (dateLabel runs per message per frame)
     private static final DateTimeFormatter DATE_ZH = DateTimeFormatter.ofPattern("M月d日");
@@ -1000,8 +1004,31 @@ public class ChatHistoryManager {
             if (cmds.size() > MAX_COMMAND_HISTORY) {
                 cmds.remove(0);
             }
+            // A local copy keyed by nothing but this client, so it survives relaunches and
+            // servers whose player id changes; the per-uuid list above stays the authority
+            List<String> local = localCommandHistory;
+            if (local.isEmpty() || !local.get(local.size() - 1).equals(commandText)) {
+                local.add(commandText);
+                while (local.size() > MAX_COMMAND_HISTORY) local.remove(0);
+            }
         }
         save();
+    }
+
+    /** Command history that belongs to this client rather than to one server-side uuid. */
+    private final List<String> localCommandHistory = new ArrayList<>();
+
+    public List<String> getLocalCommandHistory() {
+        synchronized (commandHistory) {
+            return new ArrayList<>(localCommandHistory);
+        }
+    }
+
+    void replaceLocalCommandHistory(List<String> entries) {
+        synchronized (commandHistory) {
+            localCommandHistory.clear();
+            if (entries != null) localCommandHistory.addAll(entries);
+        }
     }
 
     public List<String> getCommandHistory(UUID playerUuid) {
@@ -1191,6 +1218,8 @@ public class ChatHistoryManager {
         synchronized (commandHistory) {
             commandHistory.clear();
             commandHistory.putAll(data.commandHistory);
+            localCommandHistory.clear();
+            localCommandHistory.addAll(data.localCommandHistory);
         }
 
         synchronized (messages) {
@@ -1291,6 +1320,8 @@ public class ChatHistoryManager {
             for (Map.Entry<String, List<String>> e : commandHistory.entrySet()) {
                 data.commandHistory.put(e.getKey(), new ArrayList<>(e.getValue()));
             }
+            data.localCommandHistory.clear();
+            data.localCommandHistory.addAll(localCommandHistory);
         }
 
         synchronized (messages) {
@@ -1825,39 +1856,70 @@ public class ChatHistoryManager {
     }
 
     /** True when two messages represent the same entry (messageId when available, else content match). */
-    private static boolean sameMessage(ChatMessageData a, ChatMessageData b) {
+    /**
+     * Strict identity: the same stored entry. Only a shared message id proves this, and a voice
+     * message proves itself through its embedded id because every delivery path mints a new one.
+     */
+    private static boolean isSameIdentity(ChatMessageData a, ChatMessageData b) {
         String ca = a.content().getString();
         String cb = b.content().getString();
-        // Match by embedded voice id, not messageId (each path assigns its own)
         if (ca.startsWith("VoiceMessage#") || cb.startsWith("VoiceMessage#")) {
             return ca.equals(cb) && a.conversationId().equals(b.conversationId());
         }
-        if (a.messageId() != null && b.messageId() != null
-                && !a.messageId().equals(Util.NIL_UUID) && !b.messageId().equals(Util.NIL_UUID)) {
-            return a.messageId().equals(b.messageId());
-        }
+        return a.messageId() != null && b.messageId() != null
+                && !a.messageId().equals(Util.NIL_UUID) && !b.messageId().equals(Util.NIL_UUID)
+                && a.messageId().equals(b.messageId());
+    }
+
+    /**
+     * Loose identity: the same words from the same sender in the same conversation. Used when
+     * folding a client copy back into a server snapshot, where the ids legitimately differ.
+     */
+    private static boolean isSameContent(ChatMessageData a, ChatMessageData b) {
         if (!a.conversationId().equals(b.conversationId())) return false;
         boolean console = ChatMessageData.ConversationType.COMMAND == a.conversationType()
                 && ChatMessageData.ConversationType.COMMAND == b.conversationType();
         // Console lines are replayed with fresh timestamps, so identity comes from the text
-        if (!console && Math.abs(a.timestamp() - b.timestamp()) >= 2000) return false;
-        if (console) return a.plainText().equals(b.plainText()) && a.isInput() == b.isInput();
-        return a.senderName().getString().equals(b.senderName().getString())
-                && a.content().getString().equals(b.content().getString());
+        if (console) {
+            return a.plainText().equals(b.plainText()) && a.isInput() == b.isInput();
+        }
+        // Same sender and words is enough: the send time of one message never changes between
+        // the local copy and the server copy, so the timestamp only has to agree loosely
+        if (!a.senderName().getString().equals(b.senderName().getString())) return false;
+        if (!a.content().getString().equals(b.content().getString())) return false;
+        return Math.abs(a.timestamp() - b.timestamp()) < CONTENT_MATCH_WINDOW_MS;
     }
+
+    /** How far apart two copies of one message may sit; disk and server keep the same stamp. */
+    private static final long CONTENT_MATCH_WINDOW_MS = 60_000L;
 
     /** Keep local-only messages the server sync lacks, in timestamp order. */
     private static void mergeLocalOnly(List<ChatMessageData> merged, List<ChatMessageData> local) {
         if (local == null || local.isEmpty()) return;
         for (ChatMessageData lm : local) {
-            boolean dup = false;
+            ChatMessageData hit = null;
             for (ChatMessageData m : merged) {
-                if (sameMessage(m, lm)) {
-                    dup = true;
+                if (isSameIdentity(m, lm)) {
+                    hit = m;
                     break;
                 }
             }
-            if (dup) continue;
+            // Ids differ whenever a cache was rebuilt, so fall back to the message text
+            if (hit == null) {
+                for (ChatMessageData m : merged) {
+                    if (isSameContent(m, lm)) {
+                        hit = m;
+                        break;
+                    }
+                }
+            }
+            if (hit != null) {
+                // The server stores one row per message, so the local repeat count is the larger one
+                if (lm.duplicateCount() > hit.duplicateCount()) {
+                    hit.setDuplicateCount(lm.duplicateCount());
+                }
+                continue;
+            }
             int pos = 0;
             while (pos < merged.size() && merged.get(pos).timestamp() <= lm.timestamp()) pos++;
             merged.add(pos, lm);

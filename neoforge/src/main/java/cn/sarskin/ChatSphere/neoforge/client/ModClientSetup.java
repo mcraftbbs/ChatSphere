@@ -9,5 +9,9 @@ public class ModClientSetup {
         modContainer.registerExtensionPoint(IConfigScreenFactory.class,
             (IConfigScreenFactory) (container, modListScreen) -> new ConfigScreen(modListScreen));
         modContainer.getEventBus().addListener(ModClientModBusEvents::registerGuiLayers);
+        // Same order as the Fabric side: the bundled addon first, then discovery for anything else
+        cn.sarskin.ChatSphere.client.addon.AddonLoader
+                .register(new cn.sarskin.ChatSphere.client.background.BackgroundAddon());
+        cn.sarskin.ChatSphere.client.addon.AddonLoader.loadAll();
     }
 }
