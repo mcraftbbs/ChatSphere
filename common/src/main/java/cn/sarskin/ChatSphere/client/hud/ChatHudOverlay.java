@@ -9,6 +9,7 @@ import cn.sarskin.ChatSphere.client.emoji.CustomEmoji;
 import cn.sarskin.ChatSphere.client.emoji.CustomEmojiRegistry;
 import cn.sarskin.ChatSphere.client.image.ChatImage;
 import cn.sarskin.ChatSphere.client.ui.Theme;
+import cn.sarskin.ChatSphere.client.ui.Ui;
 import cn.sarskin.ChatSphere.config.ModClientConfig;
 import cn.sarskin.ChatSphere.config.ModServerConfig;
 import cn.sarskin.ChatSphere.util.ItemSerialization;
@@ -120,7 +121,7 @@ public class ChatHudOverlay implements LayeredDraw.Layer {
         int hintX = (screenWidth - hintW) / 2;
         int hintY = screenHeight - 22 - 30 - mc.font.lineHeight;
         int bgAlpha = alpha / 2;
-        g.fill(hintX - 6, hintY - 3, hintX + hintW + 6, hintY + mc.font.lineHeight + 3, (bgAlpha << 24) | 0x000000);
+        drawHudBubble(g, hintX - 6, hintY - 3, hintW + 12, mc.font.lineHeight + 6, (bgAlpha << 24) | 0x000000);
         g.drawString(mc.font, hintText, hintX, hintY, (alpha << 24) | 0xFFFFFF55, false);
     }
 
@@ -220,7 +221,7 @@ public class ChatHudOverlay implements LayeredDraw.Layer {
             color = ModClientConfig.parseHexColor(ModClientConfig.CONFIG.bubbleColorOther.get(), Theme.bubbleOtherFallback());
         }
 
-        guiGraphics.fill(x, y, x + width, y + height, color);
+        drawHudBubble(guiGraphics, x, y, width, height, color);
 
         int textX = x + BUBBLE_PADDING;
         if (ModClientConfig.CONFIG.showAvatar.get()) {
@@ -241,6 +242,17 @@ public class ChatHudOverlay implements LayeredDraw.Layer {
             int textY = y + (height - 9) / 2;
             guiGraphics.drawString(mc.font, bubbleText, textX, textY, textColor, false);
         }
+    }
+
+    // Square for square/original presets; HUD uses half the chat bubble radius.
+    private static void drawHudBubble(GuiGraphics g, int x, int y, int w, int h, int color) {
+        int style = Theme.cornerStyle();
+        if (style == 0 || style == 2) {
+            g.fill(x, y, x + w, y + h, color);
+            return;
+        }
+        int radius = Math.max(0, Math.min((Theme.bubbleCornerRadius() + 1) / 2, Math.min(w, h) / 2));
+        Ui.fillRoundedRect(g, x, y, w, h, radius, color);
     }
 
     private void drawAvatar(GuiGraphics guiGraphics, Minecraft mc, ChatMessageData msg, int x, int y) {

@@ -26,12 +26,12 @@ public record MessageViewImpl(ChatMessageData message) implements MessageView {
 
     @Override
     public Component content() {
-        return message.content();
+        return message.renderedContent();
     }
 
     @Override
     public String plainText() {
-        return message.content().getString();
+        return message.renderedContent().getString();
     }
 
     @Override

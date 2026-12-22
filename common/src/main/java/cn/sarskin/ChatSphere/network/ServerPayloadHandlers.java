@@ -623,11 +623,15 @@ public final class ServerPayloadHandlers {
         }
     }
 
-    /** Public uploads keep the OP/switch gate; any player may upload to a channel they can see. */
+    // Public uploads keep the OP/switch gate; channel uploads require membership.
     private static boolean canUpload(Player player, String channelId) {
-        return (channelId != null && !channelId.isEmpty())
-                || !ModServerConfig.CONFIG.emojiUploadRequiresOp.get()
-                || player.hasPermissions(2);
+        if (channelId != null && !channelId.isEmpty()) {
+            var server = player.getServer();
+            if (server == null) return false;
+            return ModServerChannels.getInstance(server).effectiveMembers(channelId)
+                    .contains(player.getUUID().toString());
+        }
+        return !ModServerConfig.CONFIG.emojiUploadRequiresOp.get() || player.hasPermissions(2);
     }
 
     /** Channel targets must exist; public ("") always valid. */

@@ -194,6 +194,9 @@ public class ModChatScreen extends Screen {
     private int cmdHistoryPos = -1;
     private String currentConversation = ChatHistoryManager.DEFAULT_CHANNEL_ID;
     private int scrollOffset;
+    // Sub-row pixel offset; the wheel moves smoothly instead of jumping whole rows.
+    private int scrollSubPx;
+    private int lastSubRow = -1;
     private boolean restoredConversation;
     /** Set by the pinned banner each frame so a click on it can jump to the message. */
     private boolean pinnedBannerHit;
@@ -694,7 +697,8 @@ public class ModChatScreen extends Screen {
 
     /** The panel needs its own surface, since the world shows through around it. */
     private void drawPanelShell(GuiGraphics g) {
-        Ui.fillRoundedRect(g, 0, 0, this.width, this.height, 6, Theme.screenBgSolid());
+        Ui.fillRoundedRectCorners(g, 0, 0, this.width, this.height, 6, Theme.screenBgSolid(),
+                Ui.CORNER_TL | Ui.CORNER_TR | Ui.CORNER_BR);
         // The picture sits above the flat fill but below every control, so text keeps its contrast.
         // The pose is already translated into the panel, so the panel origin goes along for the
         // scissor, which works in window space.
@@ -703,7 +707,8 @@ public class ModChatScreen extends Screen {
                     g, 0, 0, this.width, this.height, panelOriginX, panelOriginY);
         }
         if (Theme.popupBorderVisible()) {
-            Ui.renderRoundedOutline(g, 0, 0, this.width, this.height, 6, Theme.popupOutline());
+            Ui.renderRoundedOutlineCorners(g, 0, 0, this.width, this.height, 6, Theme.popupOutline(),
+                    Ui.CORNER_TL | Ui.CORNER_TR | Ui.CORNER_BR);
         }
         // Two short strokes mark the corner as draggable, the usual window resize affordance
         if (floatWindowMode()) {
@@ -1320,12 +1325,18 @@ public class ModChatScreen extends Screen {
         }
         boolean console = COMMAND_CONVERSATION_ID.equals(currentConversation);
         boolean ctrl = (modifiers & GLFW.GLFW_MOD_CONTROL) != 0;
-        // History keeps the arrows; ctrl hands them to the suggestion list
-        if (console && (keyCode == 265 || keyCode == 264) && !ctrl
+        // Suggestions win while open; history only gets the arrows when the popup is closed
+        if (console && (keyCode == 265 || keyCode == 264)
                 && input != null && input.isFocused()
                 && (searchInput == null || !searchInput.isFocused())) {
-            moveInHistory(keyCode == 265 ? -1 : 1);
-            if (this.commandSuggestions != null) this.commandSuggestions.updateCommandInfo();
+            if (this.commandSuggestions != null && this.commandSuggestions.isVisible()
+                    && this.commandSuggestions.keyPressed(keyCode, scanCode, modifiers)) {
+                return true;
+            }
+            if (!ctrl) {
+                moveInHistory(keyCode == 265 ? -1 : 1);
+                if (this.commandSuggestions != null) this.commandSuggestions.updateCommandInfo();
+            }
             return true;
         }
         if (console && this.commandSuggestions != null
@@ -1679,8 +1690,41 @@ public class ModChatScreen extends Screen {
             return true;
         }
         if (mouseX >= chatLeft() && mouseY >= chatAreaTop()) {
-            scrollOffset += scrollY > 0 ? 1 : (scrollY < 0 ? -1 : 0);
+            int level = Math.max(1, Math.min(5, ModClientConfig.CONFIG.scrollStep.get()));
+            int step = new int[]{8, 16, 24, 40, 64}[level - 1];
+            int delta = (int) Math.round(Math.abs(scrollY) * step);
+            if (delta == 0) delta = step;
+            int maxRows = maxScrollOffset();
+            if (maxRows == 0) {
+                int overflow = scrollLimit().overflow();
+                if (overflow > 0) {
+                    if (scrollY > 0) scrollSubPx = Math.min(overflow, scrollSubPx + delta);
+                    else if (scrollY < 0) scrollSubPx = Math.max(0, scrollSubPx - delta);
+                    lastSubRow = 0;
+                    return true;
+                }
+            }
+            if (scrollY > 0) {
+                scrollSubPx += delta;
+                int guard = 0;
+                while (guard++ < 200) {
+                    int h = boundaryRowHeight();
+                    if (scrollSubPx < h || scrollOffset >= maxScrollOffset()) break;
+                    scrollSubPx -= h;
+                    scrollOffset++;
+                }
+                if (scrollOffset >= maxScrollOffset()) scrollSubPx = 0;
+            } else if (scrollY < 0) {
+                scrollSubPx -= delta;
+                int guard = 0;
+                while (scrollSubPx < 0 && scrollOffset > 0 && guard++ < 200) {
+                    scrollOffset--;
+                    scrollSubPx += boundaryRowHeight();
+                }
+                if (scrollOffset == 0 && scrollSubPx < 0) scrollSubPx = 0;
+            }
             scrollOffset = Math.max(0, Math.min(scrollOffset, maxScrollOffset()));
+            lastSubRow = scrollOffset;
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
@@ -1754,6 +1798,7 @@ public class ModChatScreen extends Screen {
                 screenWidth + panelOriginX, clipBottom + panelOriginY);
         renderMessages(guiGraphics, localMouseX, localMouseY, screenWidth, screenHeight);
         guiGraphics.disableScissor();
+        renderComponentHover(guiGraphics, localMouseX, localMouseY);
         // Outside the scissor on purpose: the banner lives in the band above the message viewport
         renderPinnedBanner(guiGraphics, localMouseX, localMouseY, chatLeft() + 4, screenWidth - 4, chatAreaTop());
         renderNotificationBar(guiGraphics, screenHeight);
@@ -1763,8 +1808,8 @@ public class ModChatScreen extends Screen {
         int stripTop = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H;
         if (panelMode()) {
             // Bottom strip of a panel has to follow the shell corners, or it spills past them
-            Ui.fillRoundedRectBottom(guiGraphics, chatLeft(), stripTop, screenWidth - chatLeft(),
-                    screenHeight - stripTop, 6, Theme.toolbarBg());
+            Ui.fillRoundedRectCorners(guiGraphics, chatLeft(), stripTop, screenWidth - chatLeft(),
+                    screenHeight - stripTop, 6, Theme.toolbarBg(), Ui.CORNER_BR);
         } else {
             guiGraphics.fill(chatLeft(), stripTop, screenWidth, screenHeight, Theme.toolbarBg());
         }
@@ -1860,7 +1905,6 @@ public class ModChatScreen extends Screen {
 
     private void drawToolbar(GuiGraphics g, int mouseX, int mouseY, int screenHeight, int screenWidth) {
         int ty = screenHeight - TOOLBAR_HEIGHT - INPUT_STRIP_H;
-        // Stop at the panel edge: overshooting it spills the bar outside a half-width panel
         g.fill(chatLeft(), ty, screenWidth, ty + TOOLBAR_HEIGHT, Theme.toolbarBg());
 
         int btnX = chatLeft() + 4;
@@ -2562,15 +2606,45 @@ public class ModChatScreen extends Screen {
                 setFocused(input);
             }
             case COPY_TO_CLIPBOARD -> minecraft.keyboardHandler.setClipboard(click.getValue());
+            default -> handleComponentClicked(style);
         }
         return true;
     }
 
-    private static boolean hasClickable(Component component) {
+    private void renderComponentHover(GuiGraphics g, int mouseX, int mouseY) {
+        synchronized (richTextHitBoxes) {
+            for (RichTextHit hit : richTextHitBoxes) {
+                if (mouseX < hit.x || mouseX > hit.x + hit.w || mouseY < hit.y || mouseY > hit.y + hit.h) continue;
+                Style style = font.getSplitter().componentStyleAtWidth(hit.component, Math.max(0, mouseX - hit.x));
+                if (style != null && style.getHoverEvent() != null) {
+                    g.renderComponentHoverEffect(font, style, mouseX, mouseY);
+                    return;
+                }
+            }
+        }
+    }
+
+    private static boolean hasInteractive(Component component) {
         if (component == null) return false;
-        if (component.getStyle() != null && component.getStyle().getClickEvent() != null) return true;
+        Style style = component.getStyle();
+        if (style != null && (style.getClickEvent() != null || style.getHoverEvent() != null)) return true;
         for (Component child : component.getSiblings()) {
-            if (hasClickable(child)) return true;
+            if (hasInteractive(child)) return true;
+        }
+        return false;
+    }
+
+    // Achievements are excluded from generic component interaction (they have their own popup).
+    private static boolean isAdvancement(ChatMessageData msg) {
+        return isAdvancementComponent(msg.content()) || isAdvancementComponent(msg.senderName());
+    }
+
+    private static boolean isAdvancementComponent(Component component) {
+        if (component == null) return false;
+        if (component.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc
+                && tc.getKey().startsWith("chat.type.advancement")) return true;
+        for (Component child : component.getSiblings()) {
+            if (isAdvancementComponent(child)) return true;
         }
         return false;
     }
@@ -3438,6 +3512,10 @@ public class ModChatScreen extends Screen {
         if (totalMessages == 0) return;
         ScrollLimit limit = scrollLimit();
         scrollOffset = Math.max(0, Math.min(scrollOffset, limit.rows()));
+        if (scrollOffset != lastSubRow) {
+            scrollSubPx = 0;
+            lastSubRow = scrollOffset;
+        }
         // Only at the limit is the content taller than the viewport, so only there does it shift
         int topShift = limit.rows() > 0 && scrollOffset >= limit.rows() ? limit.overflow() : 0;
         synchronized (cmdHitBoxes) { cmdHitBoxes.clear(); }
@@ -3451,7 +3529,7 @@ public class ModChatScreen extends Screen {
         synchronized (richTextHitBoxes) { richTextHitBoxes.clear(); }
         synchronized (avatarHitBoxes) { avatarHitBoxes.clear(); }
 
-        int yOffset = chatAreaBottom + topShift;
+        int yOffset = chatAreaBottom + topShift + scrollSubPx;
         int idx = Math.max(0, totalMessages - 1 - scrollOffset);
         int sepInterval = ModClientConfig.CONFIG.timeSeparatorMinutes.get();
         String lastTimeKey = null;
@@ -3648,7 +3726,7 @@ public class ModChatScreen extends Screen {
         int contentPaintH = headerH + contentH;
         int rowH = Math.max(contentPaintH, (merge ? 0 : rowAvatarSize()) + 4);
         int rowTop = y - rowH;
-        if (rowTop < HEADER_BAR_HEIGHT + 6) return new RowPaint(rowH + 2, false, 0, 0, 0, 0, false);
+        if (rowTop + rowH < HEADER_BAR_HEIGHT + 6) return new RowPaint(rowH + 2, false, 0, 0, 0, 0, false);
 
         // Stream rows have no bubble; the text column is what a right click may target
         int textHitW = 0;
@@ -3788,7 +3866,7 @@ public class ModChatScreen extends Screen {
                 } else {
                     g.drawString(mc.font, line, textX, ly, Theme.text(), false);
                 }
-                if (hasClickable(line)) {
+                if (!isAdvancement(msg) && hasInteractive(line)) {
                     synchronized (richTextHitBoxes) {
                         richTextHitBoxes.add(new RichTextHit(textX, ly,
                                 mc.font.width(line), lineH, line));
@@ -3927,7 +4005,7 @@ public class ModChatScreen extends Screen {
             bubbleX = Math.max(areaLeft + avReserve, areaLeft);
         }
         int bubbleY = y - bubbleH;
-        if (bubbleY < HEADER_BAR_HEIGHT + 6) return bubbleH + 2;
+        if (bubbleY + bubbleH < HEADER_BAR_HEIGHT + 6) return bubbleH + 2;
         lastBubbleX = bubbleX;
         lastBubbleW = bubbleW;
 
@@ -4122,7 +4200,7 @@ public class ModChatScreen extends Screen {
                     } else {
                         guiGraphics.drawString(mc.font, line, textX, ly, textColor, false);
                     }
-                    if (hasClickable(line)) {
+                    if (!isAdvancement(msg) && hasInteractive(line)) {
                         synchronized (richTextHitBoxes) {
                             richTextHitBoxes.add(new RichTextHit(textX, ly,
                                     mc.font.width(line), lineH, line));
@@ -4243,7 +4321,8 @@ public class ModChatScreen extends Screen {
         int tabsHash = 1;
         for (ConsoleTabs.Tab tab : tabs) tabsHash = tabsHash * 31 + tab.name().hashCode() * 31 + tab.pattern().hashCode();
         String head = size == 0 ? "" : messages.get(0).content().getString();
-        int sig = java.util.Objects.hash(size, head, tail, tabsHash, consoleTabIndex);
+        int sig = java.util.Objects.hash(size, head, tail, tabsHash, consoleTabIndex,
+                ChatHistoryManager.getInstance().getCommandMessagesVersion());
         if (consoleView != null && consoleViewSig == sig) return consoleView;
         if (consoleTabIndex > tabs.size()) consoleTabIndex = 0;
         consoleView = ConsoleTabs.build(messages, tabs, consoleTabIndex);
@@ -4370,6 +4449,25 @@ public class ModChatScreen extends Screen {
         return scrollLimit().rows();
     }
 
+    // Height of the row just past the current top, used to convert pixels into row steps.
+    private int boundaryRowHeight() {
+        ChatHistoryManager history = ChatHistoryManager.getInstance();
+        List<ChatMessageData> messages = history.getMessagesByConversation(currentConversation);
+        List<Integer> view = COMMAND_CONVERSATION_ID.equals(currentConversation) ? consoleView(messages) : null;
+        int total = view != null ? view.size() : messages.size();
+        int row = total - 1 - scrollOffset;
+        if (row < 0) return 1;
+        int i = view != null ? view.get(row) : row;
+        ChatMessageData msg = messages.get(i);
+        ChatMessageData prev = row > 0 ? messages.get(view != null ? view.get(row - 1) : row - 1) : null;
+        int areaLeft = chatLeft() + 4;
+        int areaRight = width - 4;
+        boolean stream = Theme.stream() || msg.conversationType() == ChatMessageData.ConversationType.COMMAND;
+        Integer cached = frameRowHeights.get(i);
+        int h = cached != null ? cached : measureRowHeight(msg, prev, areaLeft, areaRight, stream) + 2;
+        return Math.max(1, h);
+    }
+
     /** Leftover pixels above the viewport at the row limit; the content shifts down by this. */
     private ScrollLimit scrollLimit() {
         // Never below the server's history size: those rows are already in memory
@@ -4380,7 +4478,6 @@ public class ModChatScreen extends Screen {
         List<Integer> view = COMMAND_CONVERSATION_ID.equals(currentConversation) ? consoleView(messages) : null;
         int total = rowCount(messages);
         int capped = Math.min(total, limit);
-        if (capped <= 1) return new ScrollLimit(0, 0);
         boolean stream = Theme.stream();
         int sepInterval = ModClientConfig.CONFIG.timeSeparatorMinutes.get();
         int unreadCount = stream ? history.getUnreadCount(currentConversation) : 0;
@@ -4391,6 +4488,15 @@ public class ModChatScreen extends Screen {
         int areaRight = width - 4;
         int space = areaBottom - areaTop;
         if (space <= 0) return new ScrollLimit(0, 0);
+        if (capped <= 1) {
+            if (capped == 1) {
+                int onlyIndex = view != null ? view.get(0) : 0;
+                int onlyH = measureRowHeight(messages.get(onlyIndex), null, areaLeft, areaRight, stream);
+                int overflow = Math.max(0, onlyH - space);
+                if (overflow > 0) return new ScrollLimit(0, overflow);
+            }
+            return new ScrollLimit(0, 0);
+        }
         int accumulated = 0;
         int idx = 0;
         while (idx < capped) {
@@ -4530,28 +4636,44 @@ public class ModChatScreen extends Screen {
         String raw = content.getString();
         boolean multiLine = raw.contains("\n");
         if (!isCommand) {
-            if (multiLine) {
-                if (allLinesFit(mc, raw, width)) return splitCommandLines(content);
-            } else if (mc.font.width(raw) <= width) {
-                return List.of(content);
-            }
+            if (multiLine) return wrapMultiline(mc, content, width);
+            if (mc.font.width(raw) <= width) return List.of(content);
             return toComponentList(mc.font.split(content, width));
         }
         Component prefix = msg.isInput()
                 ? Component.literal("> ").withStyle(ChatFormatting.GREEN)
                 : Component.literal("\u2192 ").withStyle(ChatFormatting.GRAY);
         if (multiLine) {
-            if (allLinesFit(mc, raw, width)) {
-                List<Component> out = new ArrayList<>();
-                for (Component line : splitCommandLines(content)) out.add(prefix.copy().append(line));
-                return out;
+            List<Component> out = new ArrayList<>();
+            for (Component line : splitCommandLines(content)) {
+                Component withPrefix = prefix.copy().append(line);
+                if (mc.font.width(withPrefix.getString()) <= width) {
+                    out.add(withPrefix);
+                } else {
+                    out.addAll(toComponentList(mc.font.split(withPrefix, width)));
+                }
             }
-            return toComponentList(mc.font.split(prefix.copy().append(content), width));
+            if (out.isEmpty()) out.add(prefix.copy());
+            return out;
         }
         if (mc.font.width(raw) + mc.font.width(prefix) <= width) {
             return List.of(prefix.copy().append(content));
         }
         return toComponentList(mc.font.split(prefix.copy().append(content), width));
+    }
+
+    // Splits on newlines first; Font.split only wraps a single line and gives blank rows otherwise.
+    private static List<Component> wrapMultiline(Minecraft mc, Component content, int width) {
+        List<Component> out = new ArrayList<>();
+        for (Component line : splitCommandLines(content)) {
+            if (mc.font.width(line.getString()) <= width) {
+                out.add(line);
+            } else {
+                out.addAll(toComponentList(mc.font.split(line, width)));
+            }
+        }
+        if (out.isEmpty()) out.add(Component.empty());
+        return out;
     }
 
     private boolean allLinesFit(Minecraft mc, String raw, int width) {

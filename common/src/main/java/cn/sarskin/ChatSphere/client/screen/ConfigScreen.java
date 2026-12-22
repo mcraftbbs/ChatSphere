@@ -199,6 +199,8 @@ public class ConfigScreen extends Screen {
             y -> mkIntBox(y, safeGetStr(ModServerConfig.CONFIG.maxCommandMessages, "500"), 50, 2000, 4, v -> sendConfigUpdate("maxCommandMessages", String.valueOf(v))), null));
         behavior.add(new Opt("config.chatsphere.scroll_history_limit",
             y -> mkIntBox(y, String.valueOf(ModClientConfig.CONFIG.scrollHistoryLimit.get()), 50, 1000, 3, v -> { ModClientConfig.CONFIG.scrollHistoryLimit.set(v); scheduleConfigSave(); }), null));
+        behavior.add(new Opt("config.chatsphere.scroll_step",
+            y -> mkIntBox(y, String.valueOf(ModClientConfig.CONFIG.scrollStep.get()), 1, 5, 1, v -> { ModClientConfig.CONFIG.scrollStep.set(v); scheduleConfigSave(); }), null));
         behavior.add(new Opt("config.chatsphere.command_history_limit",
             y -> mkIntBox(y, String.valueOf(ModClientConfig.CONFIG.commandHistoryLimit.get()), 10, 500, 3, v -> { ModClientConfig.CONFIG.commandHistoryLimit.set(v); scheduleConfigSave(); }), null));
         behavior.add(new Opt("config.chatsphere.url_filter",

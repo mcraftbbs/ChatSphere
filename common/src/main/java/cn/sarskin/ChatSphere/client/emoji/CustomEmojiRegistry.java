@@ -138,6 +138,40 @@ public final class CustomEmojiRegistry {
         }
     }
 
+    // Drops channel emoji folders for channels this player is no longer in, then rescans.
+    public static synchronized void pruneChannels(java.util.Set<String> keep) {
+        if (!enabled() || keep == null || keep.isEmpty()) return;
+        if (!Files.isDirectory(CHANNELS_DIR)) return;
+        boolean removed = false;
+        try (var stream = Files.list(CHANNELS_DIR)) {
+            for (Path sub : (Iterable<Path>) stream::iterator) {
+                if (!Files.isDirectory(sub)) continue;
+                String channelId = EmojiFileGuard.channelDirDecode(sub.getFileName().toString());
+                if (channelId.isEmpty() || keep.contains(channelId)) continue;
+                deleteTree(sub);
+                removed = true;
+            }
+        } catch (IOException e) {
+            LOGGER.warn("Failed to prune channel emoji dirs: {}", e.getMessage());
+            return;
+        }
+        if (removed) scan();
+    }
+
+    private static void deleteTree(Path root) {
+        try (var walk = Files.walk(root)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException e) {
+                    LOGGER.warn("Failed to delete {}: {}", p, e.getMessage());
+                }
+            });
+        } catch (IOException e) {
+            LOGGER.warn("Failed to walk {}: {}", root, e.getMessage());
+        }
+    }
+
     /** Each srv/channels/<hex>/ subdir is one channel scope. */
     private static void scanChannelDirs(Minecraft mc) {
         try (var stream = Files.list(CHANNELS_DIR)) {

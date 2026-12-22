@@ -1126,8 +1126,28 @@ public class ModServerChannels {
         broadcastSync();
     }
 
+    // Removes only rows that repeat an input row's exact text.
+    private static void dropInputEchoes(List<StoredMessage> list) {
+        java.util.Set<String> inputs = new java.util.HashSet<>();
+        for (StoredMessage m : list) {
+            if (m.isInput()) inputs.add(m.senderUuid() + "\0" + m.content());
+        }
+        list.removeIf(m -> !m.isInput() && inputs.contains(m.senderUuid() + "\0" + m.content()));
+    }
+
     public void addCommandMessage(String senderName, UUID senderUuid, String commandText, boolean isInput) {
         if (commandText.isEmpty()) return;
+        if (!isInput) {
+            synchronized (commandHistory) {
+                long now = System.currentTimeMillis();
+                for (StoredMessage m : commandHistory) {
+                    if (!m.isInput()) continue;
+                    if (!java.util.Objects.equals(m.senderUuid(), senderUuid)) continue;
+                    if (!commandText.equals(m.content())) continue;
+                    if (now - m.timestamp() <= 5000) return;
+                }
+            }
+        }
         addChatMessage(senderName, senderUuid, commandText,
                 "__commands__",
                 "COMMAND", "", "", "", isInput);
@@ -1322,6 +1342,7 @@ public class ModServerChannels {
             synchronized (commandHistory) {
                 commandHistory.clear();
                 commandHistory.addAll(loadedCommands);
+                dropInputEchoes(commandHistory);
                 trimTo(commandHistory, ModServerConfig.CONFIG.maxCommandMessages.get());
             }
         } catch (Exception e) {

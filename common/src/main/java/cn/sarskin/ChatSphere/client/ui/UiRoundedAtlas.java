@@ -71,6 +71,55 @@ public final class UiRoundedAtlas {
         return true;
     }
 
+    // Rounded fill with per-corner mask, using the same atlas tiles as fillRounded.
+    public static boolean fillRoundedCorners(GuiGraphics g, int x, int y, int w, int h, int r, int color, int corners) {
+        if (w <= 0 || h <= 0 || (color >>> 24) == 0) return true;
+        if (corners == 15) return fillRounded(g, x, y, w, h, r, color);
+        r = Math.min(r, Math.min(w, h) / 2);
+        if (r <= 0 || r > MAX_RADIUS) return false;
+        if (!ensure()) return false;
+        int entry = r - 1;
+        int u = tileU(entry), v = tileV(entry);
+        int src = r * pixelScale;
+        int x1 = x + w, y1 = y + h;
+        g.fill(x + r, y, x1 - r, y1, color);
+        g.fill(x, y + r, x + r, y1 - r, color);
+        g.fill(x1 - r, y + r, x1, y1 - r, color);
+        if ((corners & 1) != 0) blitCorner(g, x, y, u, v, src, color);
+        else g.fill(x, y, x + r, y + r, color);
+        if ((corners & 2) != 0) blitCorner(g, x1 - r, y, u + src, v, src, color);
+        else g.fill(x1 - r, y, x1, y + r, color);
+        if ((corners & 4) != 0) blitCorner(g, x, y1 - r, u, v + src, src, color);
+        else g.fill(x, y1 - r, x + r, y1, color);
+        if ((corners & 8) != 0) blitCorner(g, x1 - r, y1 - r, u + src, v + src, src, color);
+        else g.fill(x1 - r, y1 - r, x1, y1, color);
+        return true;
+    }
+
+    // Rounded border with per-corner mask, matching fillRoundedCorners.
+    public static boolean fillRoundedBorderCorners(GuiGraphics g, int x, int y, int w, int h, int r, int bw, int color, int corners) {
+        if (w <= 0 || h <= 0 || (color >>> 24) == 0) return true;
+        if (corners == 15) return fillRoundedBorder(g, x, y, w, h, r, bw, color);
+        r = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+        if (r <= 0 || r > MAX_RADIUS || bw <= 0) return false;
+        bw = Math.min(bw, MAX_BORDER_WIDTH);
+        if (!ensure()) return false;
+        int entry = MAX_RADIUS + (bw - 1) * MAX_RADIUS + (r - 1);
+        int u = tileU(entry), v = tileV(entry);
+        int src = r * pixelScale;
+        int x1 = x + w, y1 = y + h;
+        int tl = (corners & 1) != 0 ? r : 0, tr = (corners & 2) != 0 ? r : 0;
+        int bl = (corners & 4) != 0 ? r : 0, br = (corners & 8) != 0 ? r : 0;
+        g.fill(x + tl, y, x1 - tr, y + bw, color);
+        g.fill(x + bl, y1 - bw, x1 - br, y1, color);
+        g.fill(x, y + tl, x + bw, y1 - bl, color);
+        g.fill(x1 - bw, y + tr, x1, y1 - br, color);
+        if ((corners & 1) != 0) blitCorner(g, x, y, u, v, src, color);
+        if ((corners & 2) != 0) blitCorner(g, x1 - r, y, u + src, v, src, color);
+        if ((corners & 4) != 0) blitCorner(g, x, y1 - r, u, v + src, src, color);
+        if ((corners & 8) != 0) blitCorner(g, x1 - r, y1 - r, u + src, v + src, src, color);
+        return true;
+    }
     /** Rounded border tracing the arc; returns false to let the caller fall back. */
     public static boolean fillRoundedBorder(GuiGraphics g, int x, int y, int w, int h, int r, int bw, int color) {
         if (w <= 0 || h <= 0 || (color >>> 24) == 0) return true;

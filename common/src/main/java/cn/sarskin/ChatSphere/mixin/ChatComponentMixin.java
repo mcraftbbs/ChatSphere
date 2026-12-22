@@ -30,6 +30,7 @@ public class ChatComponentMixin {
                 message,
                 mc.player.getUUID(),
                 Component.literal(""),
+                false,
                 false);
         if (!ModClientConfig.CONFIG.compatVanillaChat.get()) {
             ci.cancel();
@@ -48,7 +49,7 @@ public class ChatComponentMixin {
             ci.cancel();
         } else {
             ChatHistoryManager history = ChatHistoryManager.getInstance();
-            history.addCommandMessage(message, mc.player.getUUID(), Component.literal(""), false);
+            history.addCommandMessage(message, mc.player.getUUID(), Component.literal(""), false, false);
             if (!ModClientConfig.CONFIG.compatVanillaChat.get()) {
                 ci.cancel();
             }

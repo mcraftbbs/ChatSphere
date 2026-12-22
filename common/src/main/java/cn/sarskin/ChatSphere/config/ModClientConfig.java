@@ -36,6 +36,8 @@ public class ModClientConfig {
     public final CfgValue.Bool soundPublic;
     public final CfgValue.StrList quickPhrases;
     public final CfgValue.Int scrollHistoryLimit;
+    // Wheel speed level, 1 (fine) to 5 (fast)
+    public final CfgValue.Int scrollStep;
     public final CfgValue.Int commandHistoryLimit;
     public final CfgValue.Bool renderEmojiShortcodes;
     public final CfgValue.Bool renderRichText;
@@ -103,6 +105,7 @@ public class ModClientConfig {
         timeSeparatorMinutes = new CfgValue.Int(store, "timeSeparatorMinutes", 5);
         quickPhrases = new CfgValue.StrList(store, "quickPhrases", new ArrayList<>());
         scrollHistoryLimit = new CfgValue.Int(store, "scrollHistoryLimit", 200);
+        scrollStep = new CfgValue.Int(store, "scrollStep", 3);
         renderEmojiShortcodes = new CfgValue.Bool(store, "renderEmojiShortcodes", true);
         renderRichText = new CfgValue.Bool(store, "renderRichText", true);
         customEmojiEnabled = new CfgValue.Bool(store, "customEmojiEnabled", true);

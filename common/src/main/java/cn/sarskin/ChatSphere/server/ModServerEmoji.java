@@ -70,6 +70,13 @@ public class ModServerEmoji {
         if (cap > 0 && listNames(channelId).size() >= cap) {
             return net.minecraft.network.chat.Component.translatable("chatsphere.emoji.err_total", cap);
         }
+        int budgetMb = ModServerConfig.CONFIG.emojiTotalBudgetMb.get();
+        if (budgetMb > 0) {
+            long limit = budgetMb * 1024L * 1024L;
+            if (totalBytes() + data.length > limit) {
+                return net.minecraft.network.chat.Component.translatable("chatsphere.emoji.err_budget", budgetMb);
+            }
+        }
         String ext = EmojiFileGuard.extensionFor(data);
         Path target = scopeDir(channelId).resolve(name + "." + ext);
         try {
@@ -132,6 +139,7 @@ public class ModServerEmoji {
         ClientboundCustomEmojiPayload payload =
                 new ClientboundCustomEmojiPayload(ClientboundCustomEmojiPayload.Action.ADD, name, channelId, data);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (!canSee(channelId, player)) continue;
             player.connection.send(new ClientboundCustomPayloadPacket(payload));
         }
     }
@@ -140,8 +148,16 @@ public class ModServerEmoji {
         ClientboundCustomEmojiPayload payload =
                 new ClientboundCustomEmojiPayload(ClientboundCustomEmojiPayload.Action.DELETE, name, channelId, new byte[0]);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (!canSee(channelId, player)) continue;
             player.connection.send(new ClientboundCustomPayloadPacket(payload));
         }
+    }
+
+    // Public emoji reach everyone; a channel's emoji only reach its effective members.
+    private boolean canSee(String channelId, ServerPlayer player) {
+        if (channelId == null || channelId.isEmpty()) return true;
+        return ModServerChannels.getInstance(server).effectiveMembers(channelId)
+                .contains(player.getUUID().toString());
     }
 
     /** Push every server emoji (public + all channels) to one player (join / SYNC_REQUEST). */
@@ -159,6 +175,7 @@ public class ModServerEmoji {
                 if (!Files.isDirectory(sub)) continue;
                 String channelId = EmojiFileGuard.channelDirDecode(sub.getFileName().toString());
                 if (channelId.isEmpty()) continue;
+                if (!canSee(channelId, player)) continue;
                 for (String name : listNames(channelId)) {
                     byte[] data = load(channelId, name);
                     if (data == null) continue;
@@ -197,5 +214,40 @@ public class ModServerEmoji {
     private static String stripExt(String fileName) {
         int dot = fileName.lastIndexOf('.');
         return dot > 0 ? fileName.substring(0, dot) : fileName;
+    }
+
+    // Total bytes of accepted emoji files, public and per channel.
+    public synchronized long totalBytes() {
+        try (var stream = Files.walk(dir)) {
+            return stream.filter(Files::isRegularFile)
+                    .filter(p -> EXTS.stream().anyMatch(ext -> p.getFileName().toString().endsWith("." + ext)))
+                    .mapToLong(p -> {
+                        try {
+                            return Files.size(p);
+                        } catch (IOException e) {
+                            return 0L;
+                        }
+                    })
+                    .sum();
+        } catch (IOException e) {
+            LOGGER.warn("Failed to measure emoji dir {}: {}", dir, e.getMessage());
+            return 0L;
+        }
+    }
+
+    // One line for the doctor command: file count, megabytes, budget.
+    public synchronized String statsLine() {
+        long files;
+        try (var stream = Files.walk(dir)) {
+            files = stream.filter(Files::isRegularFile)
+                    .filter(p -> EXTS.stream().anyMatch(ext -> p.getFileName().toString().endsWith("." + ext)))
+                    .count();
+        } catch (IOException e) {
+            files = 0;
+        }
+        long bytes = totalBytes();
+        int budget = ModServerConfig.CONFIG.emojiTotalBudgetMb.get();
+        return files + " files, " + (bytes / 1024L / 1024L) + " MB"
+                + (budget > 0 ? " / " + budget + " MB" : " (no budget)");
     }
 }

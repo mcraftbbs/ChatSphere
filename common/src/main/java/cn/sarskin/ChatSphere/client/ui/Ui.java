@@ -63,10 +63,52 @@ public final class Ui {
             g.fill(x, y, x + w, y + h, color);
             return;
         }
-        g.fill(x, y, x + w, y + h - r, color);
-        for (int row = 0; row < r; row++) {
-            int inset = cornerInset(r, r - row - 1);
-            g.fill(x + inset, y + h - r + row, x + w - inset, y + h - r + row + 1, color);
+        r = Math.min(r, Math.min(w, h) / 2);
+        // Use the same four-corner path as bubbles, then square off the top edge again
+        fillRoundedRect(g, x, y, w, h, r, color);
+        g.fill(x, y, x + w, y + r, color);
+    }
+
+    public static final int CORNER_TL = 1;
+    public static final int CORNER_TR = 2;
+    public static final int CORNER_BL = 4;
+    public static final int CORNER_BR = 8;
+    public static final int CORNER_ALL = CORNER_TL | CORNER_TR | CORNER_BL | CORNER_BR;
+
+    // Per-corner mask through the same atlas as bubbles; no overpainting.
+    public static void fillRoundedRectCorners(GuiGraphics g, int x, int y, int w, int h, int r, int color, int corners) {
+        if (Theme.cornerStyle() == 0 || r <= 0 || corners == CORNER_ALL) {
+            fillRoundedRect(g, x, y, w, h, r, color);
+            return;
+        }
+        if (UiRoundedAtlas.fillRoundedCorners(g, x, y, w, h, r, color, corners)) return;
+        r = Math.min(r, Math.min(w, h) / 2);
+        g.fill(x + r, y, x + w - r, y + h, color);
+        g.fill(x, y + r, x + r, y + h - r, color);
+        g.fill(x + w - r, y + r, x + w, y + h - r, color);
+        int[] alphas = cornerAlphas(r);
+        for (int dy = 0; dy < r; dy++) {
+            cornerPixels(g, x, y, r, dy, alphas, color, true, true, (corners & CORNER_TL) != 0);
+            cornerPixels(g, x + w, y, r, dy, alphas, color, false, true, (corners & CORNER_TR) != 0);
+            cornerPixels(g, x, y + h, r, dy, alphas, color, true, false, (corners & CORNER_BL) != 0);
+            cornerPixels(g, x + w, y + h, r, dy, alphas, color, false, false, (corners & CORNER_BR) != 0);
+        }
+    }
+
+    private static void cornerPixels(GuiGraphics g, int edgeX, int edgeY, int r, int dy,
+                                     int[] alphas, int color, boolean left, boolean top, boolean rounded) {
+        int baseY = top ? edgeY + dy : edgeY - 1 - dy;
+        for (int col = 0; col < r; col++) {
+            int px = left ? edgeX + col : edgeX - 1 - col;
+            int pxx = px + 1;
+            int pyy = baseY + 1;
+            if (!rounded) {
+                g.fill(px, baseY, pxx, pyy, color);
+                continue;
+            }
+            int a = alphas[dy * r + col];
+            if (a == 0) continue;
+            g.fill(px, baseY, pxx, pyy, (a << 24) | (color & 0x00FFFFFF));
         }
     }
 
@@ -163,6 +205,47 @@ public final class Ui {
                 g.fill(x1 - 1 - col, y + dy, x1 - col, y + dy + 1, ac);
                 g.fill(x + col, y1 - 1 - dy, x + col + 1, y1 - dy, ac);
                 g.fill(x1 - 1 - col, y1 - 1 - dy, x1 - col, y1 - dy, ac);
+            }
+        }
+    }
+
+    // Per-corner outline, matching fillRoundedRectCorners.
+    public static void renderRoundedOutlineCorners(GuiGraphics g, int x, int y, int w, int h, int r, int color, int corners) {
+        if (Theme.cornerStyle() == 0 || corners == CORNER_ALL) {
+            renderRoundedOutline(g, x, y, w, h, r, color);
+            return;
+        }
+        if (UiRoundedAtlas.fillRoundedBorderCorners(g, x, y, w, h, r, 1, color, corners)) return;
+        r = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+        if (r <= 0) {
+            g.renderOutline(x, y, w, h, color);
+            return;
+        }
+        int tl = (corners & CORNER_TL) != 0 ? r : 0;
+        int tr = (corners & CORNER_TR) != 0 ? r : 0;
+        int bl = (corners & CORNER_BL) != 0 ? r : 0;
+        int br = (corners & CORNER_BR) != 0 ? r : 0;
+        g.fill(x + tl, y, x + w - tr, y + 1, color);
+        g.fill(x + bl, y + h - 1, x + w - br, y + h, color);
+        g.fill(x, y + tl, x + 1, y + h - bl, color);
+        g.fill(x + w - 1, y + tr, x + w, y + h - br, color);
+        int colorA = color >>> 24;
+        for (int dy = 0; dy < r; dy++) {
+            double v = r - dy - 0.5;
+            for (int col = 0; col < r; col++) {
+                double dx = r - col - 0.5;
+                double d = Math.sqrt(dx * dx + v * v);
+                double outer = Math.max(0.0, Math.min(1.0, r + 0.5 - d));
+                double inner = Math.max(0.0, Math.min(1.0, r - 1 + 0.5 - d));
+                int ring = (int) Math.round(255 * Math.max(0.0, outer - inner));
+                if (ring == 0) continue;
+                int a = (colorA * ring) / 255;
+                if (a == 0) continue;
+                int ac = (a << 24) | (color & 0x00FFFFFF);
+                if ((corners & CORNER_TL) != 0) g.fill(x + col, y + dy, x + col + 1, y + dy + 1, ac);
+                if ((corners & CORNER_TR) != 0) g.fill(x + w - 1 - col, y + dy, x + w - col, y + dy + 1, ac);
+                if ((corners & CORNER_BL) != 0) g.fill(x + col, y + h - 1 - dy, x + col + 1, y + h - dy, ac);
+                if ((corners & CORNER_BR) != 0) g.fill(x + w - 1 - col, y + h - 1 - dy, x + w - col, y + h - dy, ac);
             }
         }
     }

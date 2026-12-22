@@ -109,6 +109,8 @@ public class ServerConfigScreen extends Screen {
         List<Opt> emoji = new ArrayList<>();
         emoji.add(new Opt("config.chatsphere.emoji_max_total",
             y -> mkIntBox(y, "emojiMaxTotal", safeGetStr(ModServerConfig.CONFIG.emojiMaxTotal, "100"), 1, 10000, 5)));
+        emoji.add(new Opt("config.chatsphere.emoji_budget",
+            y -> mkIntBox(y, "emojiTotalBudgetMb", safeGetStr(ModServerConfig.CONFIG.emojiTotalBudgetMb, "64"), 0, 100000, 8)));
 
         List<Opt> safety = new ArrayList<>();
         safety.add(new Opt("config.chatsphere.banned_words", y -> {
