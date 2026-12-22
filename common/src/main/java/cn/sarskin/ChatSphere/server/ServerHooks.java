@@ -35,6 +35,12 @@ public final class ServerHooks {
         ModVoiceStorage.removeServer(server);
         ModServerEmoji.removeServer(server);
         ModServerImages.removeServer(server);
-        DiscordBridge.removeServer(server);
+        if (ModServerConfig.CONFIG.discordEnabled.get()) {
+            try {
+                DiscordBridge.removeServer(server);
+            } catch (LinkageError ignored) {
+                // Discord is optional; a missing client must not crash shutdown
+            }
+        }
     }
 }

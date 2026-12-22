@@ -95,6 +95,8 @@ public final class CommandHandlers {
         ctx.getSource().sendSuccess(() -> Component.translatable("command.chatsphere.doctor.console", console, consoleCap), false);
         ctx.getSource().sendSuccess(() -> Component.translatable("command.chatsphere.doctor.files",
                 formatBytes(msc.dataFileBytes(true)), formatBytes(msc.dataFileBytes(false))), false);
+        ModServerEmoji emoji = ModServerEmoji.getInstance(ctx.getSource().getServer());
+        ctx.getSource().sendSuccess(() -> Component.translatable("command.chatsphere.doctor.emoji", emoji.statsLine()), false);
         ctx.getSource().sendSuccess(() -> Component.translatable("command.chatsphere.doctor.backups", backups), false);
         DiscordBridge bridge = DiscordBridge.getInstance(ctx.getSource().getServer());
         ctx.getSource().sendSuccess(() -> Component.translatable("command.chatsphere.doctor.discord",

@@ -60,13 +60,24 @@ public class ChatMessageData {
                 && (RichTextParser.containsMarkup(body) || RichTextParser.containsUrl(body));
         if (richText) {
             this.renderedContent = RichTextParser.parse(body);
-        } else if (ModClientConfig.CONFIG.renderEmojiShortcodes.get()
-                && EmojiRegistry.replaceShortcodes(body).length() != body.length()) {
+        } else if (ModClientConfig.CONFIG.renderEmojiShortcodes.get() && hasEmojiGlyphs(body)) {
             this.renderedContent = EmojiRegistry.toComponent(EmojiRegistry.replaceShortcodes(body));
         } else {
             // Keep the component: getString() drops the hover events item names need
             this.renderedContent = hasImage ? Component.literal(body) : content;
         }
+    }
+
+    // Text carries a shortcode, an already converted PUA glyph, or a Unicode emoji the atlas covers.
+    static boolean hasEmojiGlyphs(String body) {
+        String withPua = EmojiRegistry.replaceShortcodes(body);
+        if (withPua.length() != body.length() || EmojiRegistry.containsPua(withPua)) return true;
+        for (int i = 0; i < withPua.length(); ) {
+            int cp = withPua.codePointAt(i);
+            if (EmojiRegistry.unicodeFirstCpToPua(cp) != null) return true;
+            i += Character.charCount(cp);
+        }
+        return false;
     }
 
     /** Same message with the server's id, so a later sync matches it instead of adding a copy. */

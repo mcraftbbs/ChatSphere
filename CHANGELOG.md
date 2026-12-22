@@ -1,3 +1,18 @@
+## 2.5.5-1.20.1
+
+### Added
+- Emoji storage budget
+- Configurable console scroll speed (1–5, default 3)
+
+### Changed
+- Emoji lists and uploads only include channels you are in
+- Arrow keys in the console pick command suggestions before history
+- HUD message bubbles are rounded outside the square/original presets
+
+### Fixed
+- Partially visible messages no longer get skipped while scrolling
+- Shutdown no longer reports a false crash when the optional Discord bridge is disabled
+
 ## 2.5.4
 
 ### Added
@@ -349,3 +364,4 @@ All fixes listed above were identified and resolved during the 2.0.2 development
 
 ### Fixed
 - Various chat history and synchronization issues
+

@@ -17,6 +17,8 @@ import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Style;
 import net.minecraft.sounds.SoundEvents;
 
 import java.nio.file.Path;
@@ -26,6 +28,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -98,6 +102,9 @@ public class ChatHistoryManager {
         return t;
     });
     private String savedInput;
+    // Last command typed here, so the server's echo of it is not stored as a second row.
+    private String lastInputCommand;
+    private long lastInputAt;
     private String lastConversation;
     private final Set<String> blockedPlayers = new LinkedHashSet<>();
     private final List<Runnable> channelConfigChangeListeners = new ArrayList<>();
@@ -106,6 +113,8 @@ public class ChatHistoryManager {
     private int conversationIdsVersion;
     private int cachedUnreadTotal = -1;
     private int messagesVersion;
+    // Bumped whenever the console list changes, so cached tab views cannot go stale.
+    private long commandMessagesVersion;
     private Map<String, List<ChatMessageData>> messagesByConvCache;
     private int messagesByConvCacheVersion = -1;
 
@@ -158,18 +167,22 @@ public class ChatHistoryManager {
                 }
             }
             if (ModServerConfig.CONFIG.antiSpam.get() && !messages.isEmpty()) {
-                // Look back over the recent window, not just the previous row: an older mod can
-                // interleave its own lines, and a single row between repeats used to defeat this
-                int from = Math.max(0, messages.size() - ANTI_SPAM_LOOKBACK);
-                for (int i = messages.size() - 1; i >= from; i--) {
+                // Only the latest non-command row may absorb a repeat
+                ChatMessageData last = null;
+                for (int i = messages.size() - 1; i >= 0; i--) {
                     ChatMessageData m = messages.get(i);
                     if (!m.conversationId().equals(conversationId)) continue;
-                    if (!m.senderName().getString().equals(senderName.getString())) continue;
-                    if (!m.content().getString().equals(contentStr)) continue;
-                    if (!Objects.equals(m.replyContent(), replyContent)) continue;
-                    if (!Objects.equals(m.replySender(), replySender)) continue;
-                    if (!Objects.equals(m.itemNbt(), itemNbt)) continue;
-                    m.setDuplicateCount(m.duplicateCount() + 1);
+                    if (m.conversationType() == ChatMessageData.ConversationType.COMMAND) continue;
+                    last = m;
+                    break;
+                }
+                if (last != null
+                        && last.senderName().getString().equals(senderName.getString())
+                        && last.content().getString().equals(contentStr)
+                        && Objects.equals(last.replyContent(), replyContent)
+                        && Objects.equals(last.replySender(), replySender)
+                        && Objects.equals(last.itemNbt(), itemNbt)) {
+                    last.setDuplicateCount(last.duplicateCount() + 1);
                     // Keep the merged row where it is, so the counter stays put instead of jumping
                     newMessageSinceLastCheck = true;
                     if (!isOwn) notifySoundForMessage(content, type, conversationId);
@@ -234,9 +247,54 @@ public class ChatHistoryManager {
         markDirty();
     }
 
+    // Rebuilds the underlined OPEN_FILE link for screenshot feedback.
+    private static final Pattern SCREENSHOT_LINE = Pattern.compile(
+            "(?:已将截图保存为|Saved screenshot as)\\s*([^\\s]+\\.(?:png|jpg|jpeg))",
+            Pattern.CASE_INSENSITIVE);
+
+    private static Component decorateScreenshot(Component component) {
+        if (component == null) return null;
+        String text = component.getString();
+        Matcher m = SCREENSHOT_LINE.matcher(text);
+        if (!m.find()) return component;
+        String file = m.group(1);
+        String path = new java.io.File(Minecraft.getInstance().gameDirectory,
+                "screenshots/" + file).getAbsolutePath();
+        MutableComponent out = Component.literal(text.substring(0, m.start(1)));
+        out.append(Component.literal(file).withStyle(style -> style
+                .withUnderlined(true)
+                .withClickEvent(new net.minecraft.network.chat.ClickEvent(
+                        net.minecraft.network.chat.ClickEvent.Action.OPEN_FILE, path))
+                .withHoverEvent(new net.minecraft.network.chat.HoverEvent(
+                        net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                        Component.translatable("chatsphere.screenshot.open")))));
+        out.append(Component.literal(text.substring(m.end(1))));
+        return out;
+    }
+
     /** Component as JSON so styles and hover survive a save; empty when unstyled. */
     private static String componentJson(Component component) {
         if (component == null) return "";
+        String text = component.getString();
+        Matcher shot = SCREENSHOT_LINE.matcher(text);
+        if (shot.find()) {
+            String file = shot.group(1);
+            String path = new java.io.File(Minecraft.getInstance().gameDirectory,
+                    "screenshots/" + file).getAbsolutePath();
+            com.google.gson.JsonObject root = new com.google.gson.JsonObject();
+            root.addProperty("text", text.substring(0, shot.start(1)));
+            com.google.gson.JsonArray extra = new com.google.gson.JsonArray();
+            com.google.gson.JsonObject link = new com.google.gson.JsonObject();
+            link.addProperty("text", file);
+            link.addProperty("underlined", true);
+            com.google.gson.JsonObject click = new com.google.gson.JsonObject();
+            click.addProperty("action", "open_file");
+            click.addProperty("value", path);
+            link.add("clickEvent", click);
+            extra.add(link);
+            root.add("extra", extra);
+            return new com.google.gson.Gson().toJson(root);
+        }
         try {
             return Component.Serializer.toJson(component);
         } catch (Exception e) {
@@ -430,8 +488,6 @@ public class ChatHistoryManager {
         }
     }
 
-    /** How far back the anti-spam merge looks, matching what a busy channel shows at once. */
-    private static final int ANTI_SPAM_LOOKBACK = 40;
     private static final DateTimeFormatter TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
     // Precompiled per-locale date formatters (dateLabel runs per message per frame)
     private static final DateTimeFormatter DATE_ZH = DateTimeFormatter.ofPattern("M月d日");
@@ -1016,27 +1072,30 @@ public class ChatHistoryManager {
     }
 
     public void addCommandMessage(Component senderName, UUID senderUuid, Component content, boolean isInput) {
-        addCommandMessageInternal(senderName, senderUuid, content, isInput);
+        addCommandMessage(senderName, senderUuid, content, isInput, true);
     }
 
-    private void addCommandMessageInternal(Component senderName, UUID senderUuid, Component content, boolean isInput) {
+    // notify is false for lines captured from the local chat feed; they are not new arrivals.
+    public void addCommandMessage(Component senderName, UUID senderUuid, Component content, boolean isInput, boolean notify) {
+        addCommandMessageInternal(senderName, senderUuid, content, isInput, notify);
+    }
+
+    private void addCommandMessageInternal(Component senderName, UUID senderUuid, Component content, boolean isInput, boolean notify) {
+        senderName = decorateScreenshot(senderName);
         String contentStr = content.getString();
+        // Captured system lines carry their text in senderName with an empty body
+        String plain = contentStr.isEmpty() ? senderName.getString() : contentStr;
+        String plainCommand = plain.startsWith("/") ? plain.substring(1).trim() : plain.trim();
+        long now = System.currentTimeMillis();
         synchronized (commandMessages) {
-            if (ModServerConfig.CONFIG.antiSpam.get() && !commandMessages.isEmpty()) {
-                ChatMessageData last = null;
-                for (int i = commandMessages.size() - 1; i >= 0; i--) {
-                    ChatMessageData m = commandMessages.get(i);
-                    if (m.conversationId().equals(COMMAND_CONVERSATION_ID)) {
-                        last = m;
-                        break;
-                    }
-                }
-                if (last != null && last.senderName().getString().equals(senderName.getString())
-                        && last.content().getString().equals(contentStr)) {
-                    last.setDuplicateCount(last.duplicateCount() + 1);
-                    if (!isInput) notifySoundForMessage(content, ChatMessageData.ConversationType.COMMAND, COMMAND_CONVERSATION_ID);
-                    return;
-                }
+            if (isInput) {
+                lastInputCommand = plainCommand;
+                lastInputAt = now;
+            } else if (!plainCommand.isEmpty() && lastInputCommand != null
+                    && now - lastInputAt < 2000 && lastInputCommand.equals(plainCommand)) {
+                // The server echoes this command's text once; the input row already shows it
+                lastInputCommand = null;
+                return;
             }
             if (commandMessages.size() >= commandMessageCap()) {
                 commandMessages.remove(0);
@@ -1049,12 +1108,15 @@ public class ChatHistoryManager {
                     System.currentTimeMillis(), COMMAND_CONVERSATION_ID, ChatMessageData.ConversationType.COMMAND,
                     own, null, isInput);
             commandMessages.add(msg);
+            commandMessagesVersion++;
         }
         if (!isInput) {
             newMessageSinceLastCheck = true;
             unreadCounts.merge(COMMAND_CONVERSATION_ID, 1, Integer::sum);
             cachedUnreadTotal = -1;
-            notifySoundForMessage(content, ChatMessageData.ConversationType.COMMAND, COMMAND_CONVERSATION_ID);
+            if (notify) {
+                notifySoundForMessage(content, ChatMessageData.ConversationType.COMMAND, COMMAND_CONVERSATION_ID);
+            }
         }
         markDirty();
     }
@@ -1071,16 +1133,17 @@ public class ChatHistoryManager {
         }
     }
 
-    /** Folds console lines that ended up identical and adjacent into one entry with a count. */
-    private static void collapseCommandDuplicates(List<ChatMessageData> list) {
-        for (int i = list.size() - 1; i > 0; i--) {
-            ChatMessageData older = list.get(i - 1);
-            ChatMessageData newer = list.get(i);
-            if (older.isInput() != newer.isInput() || !older.plainText().equals(newer.plainText())) continue;
-            older.setDuplicateCount(older.duplicateCount() + newer.duplicateCount());
-            list.remove(i);
+    // Removes only rows that repeat an input row's exact text; console output rarely equals a command.
+    private static void dropInputEchoes(List<ChatMessageData> list) {
+        Set<String> inputs = new HashSet<>();
+        for (ChatMessageData m : list) {
+            if (m.isInput()) inputs.add(m.senderName().getString() + "\0" + m.plainText());
         }
+        list.removeIf(m -> !m.isInput()
+                && inputs.contains(m.senderName().getString() + "\0" + m.plainText()));
     }
+
+    // Folds console lines that ended up identical and adjacent into one entry with a count.
 
     public void clear() {
         synchronized (messages) {
@@ -1089,6 +1152,7 @@ public class ChatHistoryManager {
         }
         synchronized (commandMessages) {
             commandMessages.clear();
+            commandMessagesVersion++;
         }
         synchronized (conversationDisplayNames) {
             conversationDisplayNames.clear();
@@ -1235,7 +1299,7 @@ public class ChatHistoryManager {
             commandMessages.clear();
             for (ChatDataStore.SavedMessage sm : data.commandMessages) {
                 ChatMessageData loaded = new ChatMessageData(
-                        componentOf(sm.senderNameJson(), sm.senderName()),
+                        decorateScreenshot(componentOf(sm.senderNameJson(), sm.senderName())),
                         sm.senderUuid(),
                         componentOf(sm.contentJson(), sm.content()),
                         sm.timestamp(),
@@ -1251,6 +1315,8 @@ public class ChatHistoryManager {
                     loaded.setDuplicateCount(sm.duplicateCount());
                 commandMessages.add(loaded);
             }
+            dropInputEchoes(commandMessages);
+            commandMessagesVersion++;
         }
         savedInput = data.savedInput;
         lastConversation = data.lastConversation;
@@ -1468,6 +1534,8 @@ public class ChatHistoryManager {
     /** Cached sub-channel-tree version; bump whenever knownChannels structure changes. */
     public long getSubChannelsVersion() { return subChannelsVersion; }
 
+        public long getCommandMessagesVersion() { return commandMessagesVersion; }
+
     private void bumpSubChannels() { subChannelsVersion++; }
 
     public boolean isPlayerOnline(String uuid) {
@@ -1545,6 +1613,11 @@ public class ChatHistoryManager {
         }
         bumpSubChannels();
         invalidateConversationIds();
+        java.util.Set<String> joined;
+        synchronized (knownChannels) {
+            joined = new HashSet<>(knownChannels);
+        }
+        cn.sarskin.ChatSphere.client.emoji.CustomEmojiRegistry.pruneChannels(joined);
         synchronized (channelConfigs) {
             channelConfigs.clear();
             for (ModServerChannels.ChannelEntry e : serverChannels) {
@@ -1758,6 +1831,7 @@ public class ChatHistoryManager {
                         cmdText = Component.literal(text);
                     }
                 }
+                cmdText = decorateScreenshot(cmdText);
                 msgData = new ChatMessageData(
                         cmdText,
                         sm.senderUuid(),
@@ -1798,8 +1872,9 @@ public class ChatHistoryManager {
         synchronized (commandMessages) {
             commandMessages.addAll(cmdList);
             mergeLocalOnly(commandMessages, localCommands);
-            collapseCommandDuplicates(commandMessages);
+            dropInputEchoes(commandMessages);
             trimCommandMessages(commandMessages);
+            commandMessagesVersion++;
         }
 
         synchronized (messages) {
@@ -1857,9 +1932,10 @@ public class ChatHistoryManager {
         if (!a.conversationId().equals(b.conversationId())) return false;
         boolean console = ChatMessageData.ConversationType.COMMAND == a.conversationType()
                 && ChatMessageData.ConversationType.COMMAND == b.conversationType();
-        // Console lines are replayed with fresh timestamps, so identity comes from the text
+        // Replayed lines get fresh timestamps, so identity also needs the text and a match window
         if (console) {
-            return a.plainText().equals(b.plainText()) && a.isInput() == b.isInput();
+            return a.plainText().equals(b.plainText()) && a.isInput() == b.isInput()
+                    && Math.abs(a.timestamp() - b.timestamp()) < CONTENT_MATCH_WINDOW_MS;
         }
         // Same sender and words is enough: the send time of one message never changes between
         // the local copy and the server copy, so the timestamp only has to agree loosely
@@ -1874,26 +1950,32 @@ public class ChatHistoryManager {
     /** Keep local-only messages the server sync lacks, in timestamp order. */
     private static void mergeLocalOnly(List<ChatMessageData> merged, List<ChatMessageData> local) {
         if (local == null || local.isEmpty()) return;
+        Set<ChatMessageData> used = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         for (ChatMessageData lm : local) {
             ChatMessageData hit = null;
             for (ChatMessageData m : merged) {
-                if (isSameIdentity(m, lm)) {
+                if (!used.contains(m) && isSameIdentity(m, lm)) {
                     hit = m;
                     break;
                 }
             }
-            // Ids differ whenever a cache was rebuilt, so fall back to the message text
+            // Ids differ whenever a cache was rebuilt, so fall back to the nearest copy by text
             if (hit == null) {
+                long best = Long.MAX_VALUE;
                 for (ChatMessageData m : merged) {
-                    if (isSameContent(m, lm)) {
+                    if (used.contains(m) || !isSameContent(m, lm)) continue;
+                    long delta = Math.abs(m.timestamp() - lm.timestamp());
+                    if (delta < best) {
+                        best = delta;
                         hit = m;
-                        break;
                     }
                 }
             }
             if (hit != null) {
-                // The server stores one row per message, so the local repeat count is the larger one
-                if (lm.duplicateCount() > hit.duplicateCount()) {
+                used.add(hit);
+                // Console rows are a log: a repeat is a separate line, never a count
+                boolean console = hit.conversationType() == ChatMessageData.ConversationType.COMMAND;
+                if (!console && lm.duplicateCount() > hit.duplicateCount()) {
                     hit.setDuplicateCount(lm.duplicateCount());
                 }
                 continue;
